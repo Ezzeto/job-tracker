@@ -8,7 +8,7 @@ I built it for my own job search in the UK, to keep track of applications spread
 
 ## What it does
 
-- **Captures applications automatically.** Press *Apply* on LinkedIn, Indeed, Reed, Totaljobs, CV-Library, CWJobs, Glassdoor or jobs.ac.uk and the job is saved with its title, company, location, salary, description and any recruiter contacts. On any other site, one click in the popup adds the page.
+- **Captures applications automatically.** Press *Apply* on LinkedIn, Indeed, Reed, Totaljobs, CV-Library, IT-Jobs, CWJobs, Glassdoor or jobs.ac.uk and the job is saved with its title, company, location, salary, description and any recruiter contacts. On any other site, one click in the popup adds the page.
 - **Scores fit before you apply.** A badge on the job page shows a 0–100 score and the reasons behind it: which tools in the ad you know, which you don't, seniority, years of experience, and hard constraints such as a driving licence or security clearance.
 - **Scores search results.** Each card in a results list gets a badge, and a small panel filters out jobs below a minimum score, jobs you already applied to, or senior roles.
 - **Tracks the pipeline.** Twelve statuses from *Applied* to *Offer accepted*, a full history per application, a weekly chart, response rate per job board, and a list of what needs attention (follow-ups due, next steps, offer deadlines).
@@ -33,7 +33,7 @@ flowchart LR
     LS[listscan.js<br/>scores result cards]
   end
   subgraph ext [Extension]
-    AN[lib/analyzer.js<br/>skills, salary, sections, fit score]
+    AN[lib/quality.js + lib/analyzer.js<br/>clean text, skills, gates, verdict]
     ST[(chrome.storage.local)]
     SW[background.js<br/>service worker]
     DB[dashboard.html / popup.html]
@@ -60,6 +60,54 @@ Everything runs locally. The analyser is plain JavaScript with no network calls 
 | Bonuses | positive | Part-time or flexible hours when you work fewer than five days; a language you speak that the ad asks for. |
 
 It is a guide for deciding where to spend time, not a prediction.
+
+### Verdicts (3.0)
+
+A number alone said little: in a real backup of 100 applications, 96 scored 50% or more, including empty records and application forms that scored 73%. Since 3.0 every job gets a verdict, and the number is shown only when the data under it is real.
+
+1. **Data quality** (`lib/quality.js`). The description is cleaned of LinkedIn and Indeed page chrome (search results, *Show match details*, *About the company*, footers). Search headings (*37,252 IT Engineer Jobs*), application forms and lists of jobs are recognised; the title is recovered from the text where possible (*Join Northwood as IT Support Engineer*). A record without a real ad gets **?** and the verdict *Incomplete*.
+2. **Gates** (`checkGates` in `lib/analyzer.js`). Blocks rule a job out as you are today: a required driving licence (including a bare *Full, clean driving licence* bullet), years far above yours (*3+ years in a support role*), a 3rd-line or senior title, a contractor day rate, a language you do not speak, *local candidates only* with a place outside your areas (the place is read from the sentence, not the saved location). Asks are worth checking first: one more year than you have, 2nd line, security clearance, a degree, the commute, placement dates not stated.
+3. **Verdict and confidence.** *Skip* if anything blocks; *Check first* if something needs asking or the ad names few skills; otherwise *Apply* (70+) or *Tailor CV* (45–69). Confidence (confident · fairly sure · rough guess) depends on the length of the ad and how many skills it names; a rough guess shows as ≈62%. A blocked job is capped at 25% so it sorts to the bottom.
+4. **Re-check and calibration.** *Data → Re-check all* downloads a backup, then runs the current rules over everything saved: repairs titles, cleans descriptions, re-scores, marks duplicates (same link; same title and company within two weeks; the same ad text) with an optional merge that keeps notes, contacts and the furthest status, and renumbers clashing tickets. *Overview → Does the verdict work?* shows reply and interview rates per verdict, so you can see whether Apply jobs really answer more often than Skip jobs.
+
+**Fewer, better applications (3.3).** Changes made after reading a real backup of 100 applications with no interviews:
+
+- *Paid experience is its own number.* Settings has two figures: years you can show (freelance included) and years in a paid IT job with an employer. When the second is set, the experience gate uses it, because a CV screen for *1 year in an IT support role* usually looks for an employer. With none, *2 years required* rules a job out, *1 year* or *previous experience in an IT support role* becomes a question.
+- *A ruled-out job shows ✕, not a percentage.* A 62% next to *Skip* still read as a chance.
+- *Before you apply* the side panel says what to do with the verdict (tailor first, check the open questions, better not to apply) and counts what you sent today against a daily target (Settings, default 5). Nothing is blocked.
+- *After you apply* the panel warns when the job was marked Skip (press Undo if you only opened the form) and asks whether you changed your CV for it. *Why no interviews?* then compares replies by verdict and by tailored versus standard CV.
+- *Follow-ups are due after 4 working days*, not 7 calendar days.
+- *Copy prompt for an AI chat.* In an application's *CV for this job* panel: a prompt with the ad, your CV (or optional extra facts from Settings) and rules that forbid inventing anything, to paste into Claude or ChatGPT. A cover letter needs a sentence in your own words on why this employer. Nothing is sent from the extension.
+- *Internships are hidden* unless switched on in Settings; the records stay.
+- Salaries written as *£26-28,000* or *£26-28k* are read as £26,000–£28,000.
+
+**Weekly email from the sheet (Code.gs 15).** *Job Tracker → Weekly email: turn on* asks for an address (kept in Script Properties, never in the code) and an optional link to a summary page, then sends a summary every Sunday around 14:00: applications of the week by market, status changes since last week (last week's statuses are kept in a hidden `_weekly` sheet, so re-synced rows do not count as replies), follow-ups due, next steps, job emails from the inbox and interviews in the calendar, and one piece of advice. *Send now* and *Turn off* are in the same menu. The first run asks Google for permission to read Gmail and Calendar and to send email as you.
+
+**Phone app and a history you can undo (3.7).** `app/` is a web app for the phone (install it from Chrome's menu, or share a job to it from LinkedIn, Indeed or Reed). Paste a job link or the ad text: your Apps Script reads the page from Google's servers (`fetchJob`, so no job board sees your browser fetching), the ad is scored with the same code and skills as the extension, and the card shows the verdict, office days, market (B, alongside study, or A, full-time worth a study break: `lib/market.js`), the skills you have and lack, and ready answers for the usual form questions. *I applied* adds it to the sheet; the extension picks it up with the ad text. Statuses change in one tap with *Undo* for 10 seconds, and *Today* lists next steps and follow-ups due. Changes made offline are sent when the phone is back online. `node scripts/build-app.js` builds `dist-app/`; the *Phone app* workflow publishes it to GitHub Pages (custom domain: a CNAME record `jobs` → `ezzeto.github.io`, then the domain in *Settings → Pages*). *Settings → Phone app* copies a link that connects the phone to your sheet (the token sits after `#`, so it never reaches a server). Code.gs version 13 adds the link reader, a hidden copy of your settings for the phone, quick status changes and a hidden *Job ad* column.
+
+Every status change, follow-up and next step is now an event in the application's history with who made it (you, an automatic rule, the sheet) and what it replaced; undo marks the event and puts the old values back, and an automatic *No response* that was undone is never set again. Saved data moves to schema 2 on update, after a copy is kept in `backups`: the same link saved twice is merged (the Sheets pull used to create copies without the ad), pre-2000 dates and misread salaries are repaired, and every record is re-checked, so records without an ad show **?**. `node scripts/migrate-check.js backup.json` runs the migration on a real backup and checks nothing is lost.
+
+**Totaljobs no longer blocks the browser (3.6.1).** Totaljobs and CWJobs run bot protection that treats a script fetching job pages as a bot and then answers *Access Denied* to every page. The extension used to fetch the ad behind a search-results drawer or an application form; it now never sends a request to these two sites. It reads only the page you have open, and an application form (*Let's complete your application*) is saved as the ad you opened on the same site in the last 45 minutes (`recentJobs`), which also fixes form titles being saved as job titles on every board.
+
+**Templates and a settings file (3.6).** *Templates* keeps a cover letter, an email to a local IT company or school, a LinkedIn note and answers for application forms (`lib/templates.js`). Type the job title, company and contact once and *Copy* fills them in with your signature from Settings; what is still in [brackets] is listed above each template. Templates can be edited and are saved as you type; *Reset to default* brings the original back. *Settings → Import a settings file* reads a JSON file (`{"jobTrackerSettings": 1, "profile": {…}, "templates": {…}}`) and fills in the known settings and templates, checking each value's type; applications and skills are never touched.
+
+**Weekly plan and Russian (3.5).** *Weekly plan* shows last week's numbers next to this week's (applications against the target, tailored CVs, letters, follow-ups, replies, interviews, rejections and how many came within 3 days, tools asked for that you marked None) and a plan worked out from them: the applications to send on the days you can work (Settings now has the days), follow-ups due, tailoring and letters when they were skipped, not applying to Skip jobs, the tool to learn next, stale records, a backup (`lib/plan.js`). *Copy prompt for an AI chat* puts the same numbers into a prompt for Claude or ChatGPT that asks for a checklist; paste the answer back and tick it off. Ticks are kept per week. The interface can be switched to Russian at the bottom of the sidebar (`lib/i18n.js` translates what the extension shows, including the panels on job sites; messages to employers, the CV and cover letters stay in English). Settings checkboxes now save: they used to snap back because the form was redrawn halfway through saving.
+
+**Follow-ups page (3.5).** Follow-ups were only reachable from inside an application, and the contacts found in ads were hard to spot. *Follow-ups* in the sidebar now lists every application waiting for a reply: *Send today* (first message 4 working days after applying, a second one 5 working days later), *Coming up* and *Both follow-ups sent*. Each card shows who to write to (email, LinkedIn profile, phone) or, when the ad named nobody, buttons that search LinkedIn for the company's recruiters or IT manager and Google for a careers email. Each card has *Email* (opens Gmail, Outlook or the mail app with the message and the address, if one is known), *Mark as sent*, and a box to paste an email address when the ad gave none; *Edit message* opens the ready message in the application, where the bar at the top shows how many follow-ups went out and records one with a click (or on an earlier date in the follow-up panel). With two or more Gmail addresses in Settings, *Email* asks which one to send from (last used first) and opens Gmail under that account (`/mail/u/<address>/`). Email is the default channel, since LinkedIn limits notes without Premium; the applications table shows ✉ and the count next to the status; applications over two weeks old without a follow-up go to the end of the list. A banner asks for the signature and pitch until they are filled in. Contacts are tidied: LinkedIn badges (*• 3rd+*, *SHRM-CP*) are stripped from names, phrases like *Hybrid Working* are no longer taken for a name, and adjustment or privacy mailboxes are skipped. Settings has a new box for a right to work with an end date (Ukraine scheme, Graduate visa): ads that rule out time-limited permission get a block, ads that ask for an *unrestricted* right to work get a question.
+
+**Tailor CV (3.4).** *Tailor CV* in the job panel (before you apply, nothing has to be saved) or in an application opens your CV from the CV & ATS page reordered for that ad: the ad's tools first in each skills line, the most relevant bullets first in each job, the job title as the headline (optional), and tools the ad asks for that you marked as known in Settings added on one *Also:* line (optional, highlighted). Wording is never changed and nothing is invented; tools you do not have are listed as gaps instead. Every line is editable, × removes a bullet, and the result downloads as Word (`lib/docx.js`, plain paragraphs that applicant tracking systems read well) or PDF with real text (`lib/cvpdf.js`, jsPDF). When you then press Apply on that job, the application is marked *CV tailored* with the file name.
+
+The same page has a **Cover letter** tab. It is built from the tailored CV, never from outside it: which of the ad's keywords you already cover, the two work bullets and one project bullet that best answer the ad (only verb-led bullets, turned into first-person sentences), and a line from a customer-facing job when the ad is about supporting people in person. A sentence on why this employer and an availability line are yours to write; the letter shows its word count, every paragraph is editable or removable, and it downloads as Word or PDF or copies as plain text for an application form. Applying afterwards records *Cover letter: written for this job*.
+
+**Why no interviews (3.2).** Every new application records *how* you applied, taken from the button you pressed (*Easy Apply*, company website, job-board form; agency, email and referral by hand), the cover letter (default in Settings) and the CV file loaded in the CV tab, how old the ad was and how many people had applied (*Reposted 2 weeks ago · Over 100 people clicked apply*, *Posted 21 October*, JSON-LD `datePosted`), and which hard demands the ad makes (previous IT experience, years, full-time, degree, driving licence, certificates, clearance). When an application is rejected the drawer asks when and why, and guesses *CV screen* for a 'no' within 3 days. *Overview → Why no interviews?* shows reply and interview rates for each of these, the share of rejections that came within 3 days, and plain-language findings. *Applied* with no reply or follow-up for 30 days (Settings; 0 = never) becomes *No response* on its own. The new fields go to Google Sheets as eight extra columns (update `Code.gs` to version 12).
+
+**The same job on another site (3.1).** Agencies post one vacancy on CV-Library, Reed, Totaljobs and LinkedIn. Before you apply, the job panel and badge say *Already applied via CV-Library* when a saved application matches by the agency's reference (*BH37630*, *Ref: AJ47736*), by the ad text, or by title and company within 60 days; pressing Apply does not save a second record. On search results the badge tooltip says the same once the full ad is loaded.
+
+**Journey check (3.0.8).** A place can be inside your areas and still be far from home: Orpington is London, but about 55 km from Bishop's Stortford. Set *Home town* and *Longest journey* in Settings (default: the first town in your areas, 50 km). An office-based job further away asks about the journey and scores lower; a hybrid one only gets a note.
+
+**Wrong verdicts.** Every job panel has a *Wrong verdict?* link: pick what it should be and add a reason. *Data → Wrong verdicts* downloads them with the ad text, and `node scripts/check-feedback.js wrong-verdicts.json [backup.json]` shows which ones the current rules already get right. Each one is meant to become a unit test.
+
+To check a rule change against your own data before shipping it, export a backup and run `node scripts/audit-export.js backup.json`: it prints the old score next to the new verdict for every application. Keep the backup outside the repository: it holds personal data.
 
 ### Google Sheets sync
 
@@ -101,6 +149,10 @@ Open **Internships** in the dashboard, paste the placement briefing into *Placem
 | --- | --- |
 | ✓ fits · ? not stated in the ad · ✕ breaks a rule · i something to agree with the employer | skills up to 50, role up to 25, level up to 20; a broken rule on dates, location or relevance costs 25, others 8 |
 
+### Upgrading from 2.x to 3.0
+
+Reload the extension, then open *Data → Re-check all* once: it downloads a backup first, then gives every saved application a verdict, cleans old descriptions and fixes clashing ticket numbers. Review the duplicates it lists before pressing *Merge duplicates*. For the sheet, paste the new `Code.gs` (adds the *Verdict* column and ignores broken *Next step* dates), run `setup`, then *Manage deployments → New version*. Fit % is left empty in the sheet for incomplete records.
+
 ### Upgrading from 2.0
 
 Replace the files and reload the extension; nothing is lost. For the sheet, paste the new `Code.gs` (adds the *Type* and *Placement rules* columns), run `setup`, then *Manage deployments → New version*. If the sheet still has the old Russian tabs next to the English ones, `setup` copies any rows that exist only in the old tab and removes the old tabs.
@@ -114,7 +166,7 @@ Version 2.0 switched the interface from Russian to English. Saved applications, 
 No build step and no runtime dependencies: the extension loads the files in this folder as they are.
 
 ```bash
-npm test          # 54 unit tests with node:test (Node 20+)
+npm test          # 95 unit tests with node:test (Node 20+)
 npm run check     # manifest references, script syntax, no committed token
 ```
 
@@ -137,14 +189,22 @@ content.js            job pages: Apply detection, extraction, fit panel
 listscan.js           search results: score badges and filter panel
 popup.html/js         toolbar popup
 dashboard.html/js/css overview, applications, offers, settings, data
-lib/analyzer.js       skills dictionary, salary parser, sections, fit score
+lib/analyzer.js       skills dictionary, salary parser, sections, fit score, gates, verdicts
+lib/quality.js        cleans descriptions, recognises forms, lists and junk titles
+lib/recheck.js        re-check, duplicates, merge, ticket repair
+scripts/audit-export.js  old score vs new verdict for a backup file (run locally)
+scripts/check-feedback.js  re-checks the verdicts you marked as wrong
 lib/extract.js        per-site selectors, JSON-LD, contacts
 lib/store.js          storage, tickets, URL normalisation, revisions
 lib/sync.js           Google Sheets push / pull
 lib/followup.js       follow-up templates
+lib/prompt.js         prompt for an AI chat: ad + CV + no-invention rules
+lib/tailor.js         Tailor CV: parses the CV, reorders it for one ad
+lib/docx.js, cvpdf.js Word and PDF output for the tailored CV
+tailor.html/js/css    the Tailor CV page
 lib/cv.js             CV sections, skills from the CV, ATS check, keyword match
 lib/cvread.mjs        reads PDF (pdf.js) and Word (mammoth) files in the browser
-lib/vendor/           pdf.js 4.10 and mammoth, with their licences
+lib/vendor/           pdf.js 4.10, mammoth and jsPDF 2.5, with their licences
 lib/legacy.js         migration from the Russian-language 1.x versions
 google-sheets/Code.gs Apps Script web app and sheet formatting
 tests/                unit tests, helpers and the browser smoke test
@@ -153,7 +213,7 @@ tests/                unit tests, helpers and the browser smoke test
 ## Roadmap
 
 - Move the analyser to TypeScript and split `dashboard.js` into modules.
-- Optional AI assistant: rewrite CV bullets for a specific ad and draft cover letters, with the user's own API key.
+- Optional local AI (Ollama, off by default) for the CV prompt, so nothing leaves the computer.
 - Replace keyword matching with semantic matching: a small Python (FastAPI) service that embeds the job ad and the CV, compared against the current scorer on a hand-labelled set of real ads.
 - Publish to the Chrome Web Store.
 

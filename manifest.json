@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Job Tracker",
-  "version": "2.1.1",
+  "version": "3.7.0",
   "description": "Records the jobs you apply for on UK job boards, scores how well each one fits your skills and tracks every application to an offer.",
   "permissions": [
     "storage",
@@ -39,10 +39,13 @@
         "*://*.indeed.co.uk/*"
       ],
       "js": [
+        "lib/quality.js",
         "lib/analyzer.js",
         "lib/store.js",
         "lib/extract.js",
+        "lib/insights.js",
         "lib/cv.js",
+        "lib/i18n.js",
         "content.js",
         "listscan.js"
       ],
@@ -55,6 +58,7 @@
         "*://*.reed.co.uk/*",
         "*://*.totaljobs.com/*",
         "*://*.cv-library.co.uk/*",
+        "*://*.it-jobs.co.uk/*",
         "*://*.cwjobs.co.uk/*",
         "*://*.glassdoor.co.uk/*",
         "*://*.glassdoor.com/*",
@@ -70,10 +74,13 @@
         "*://*.monster.com/*"
       ],
       "js": [
+        "lib/quality.js",
         "lib/analyzer.js",
         "lib/store.js",
         "lib/extract.js",
+        "lib/insights.js",
         "lib/cv.js",
+        "lib/i18n.js",
         "content.js",
         "listscan.js"
       ],

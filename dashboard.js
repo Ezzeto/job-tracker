@@ -1,15 +1,45 @@
 /* Job Tracker — dashboard */
 (async function () {
   'use strict';
-  const A = JT_Analyzer, S = JT_Store;
+  const A = JT_Analyzer, S = JT_Store, I = JT_Insights;
   const $ = (s, r = document) => r.querySelector(s);
   const $$ = (s, r = document) => [...r.querySelectorAll(s)];
   const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  // A status change shows Undo for 10 seconds; undo marks the event in the history and puts the old status back
+  let toastTimer = null;
+  function undoToast(text, onUndo) {
+    let t = document.querySelector('.jt-toast');
+    if (!t) { t = document.createElement('div'); t.className = 'jt-toast'; t.setAttribute('role', 'status'); document.body.appendChild(t); }
+    t.innerHTML = '';
+    const sp = document.createElement('span'); sp.textContent = text; t.appendChild(sp);
+    if (onUndo) { const b = document.createElement('button'); b.textContent = 'Undo'; b.onclick = () => { t.hidden = true; onUndo(); }; t.appendChild(b); }
+    t.hidden = false;
+    clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.hidden = true; }, onUndo ? 10000 : 2500);
+  }
+  async function changeStatus(id, status) {
+    const a = await S.updateApp(id, { status });
+    if (!a) return;
+    const ev = (a.history || []).slice().reverse().find(h => h.status === status && !h.undone);
+    undoToast(`${a.company || a.title || a.ticket}: ${A.statusLabel(status)}`, ev ? async () => { await S.undoEvent(id, ev.id); undoToast('Undone'); } : null);
+  }
+  const EV_LABEL = { followUps: 'Follow-up recorded', nextDate: 'Next step changed', outcome: 'Outcome changed', contactChannel: 'Contact channel changed', noChannel: 'No channel', snoozeUntil: 'Snoozed', closed: 'Closed', edit: 'Edited' };
+  const BY_LABEL = { auto: 'automatic', sheet: 'from the sheet', gmail: 'from Gmail' };
   const fmtDate = d => d ? new Date(d).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) : '—';
   const money = n => (n == null || isNaN(n)) ? '—' : '£' + Math.round(n).toLocaleString('en-GB');
   const pct = (a, b) => b ? Math.round(a / b * 100) + '%' : '—';
   const daysSince = d => Math.floor((Date.now() - new Date(d).getTime()) / 864e5);
   const chanceClass = n => n >= 70 ? 'c-good' : n >= 50 ? 'c-mid' : 'c-bad';
+  // A verdict pill: Apply / Tailor CV / Check first / Skip / ? (incomplete)
+  const V_CLASS = { apply: 'c-good', tailor: 'c-tailor', ask: 'c-mid', skip: 'c-bad', incomplete: 'c-none' };
+  const V_RANK = { apply: 0, tailor: 1, ask: 2, skip: 3, incomplete: 4 };
+  function fitPill(c) {
+    if (!c) return '—';
+    const d = A.display(c);
+    if (!c.verdict) return `<span class="chance ${chanceClass(c.score)}">${c.score}%</span>`;
+    const why = [d.hint, ...((c.gates && c.gates.blocks) || []).map(b => '✕ ' + b.text), ...((c.gates && c.gates.asks) || []).map(b => '! ' + b.text), ...((c.quality && !c.quality.ok && c.quality.issues) || []).filter(i => i.hard).map(i => '? ' + i.text)].filter(Boolean).join('\n');
+    return `<span class="chance ${V_CLASS[c.verdict]}" title="${esc(why)}">${esc(d.text)}</span> <span class="vlabel">${esc(d.label)}</span>`;
+  }
+  const sure = a => a.chance && a.chance.verdict !== 'incomplete' && a.chance.confidence !== 'low' && a.chance.v >= 3;
   const PER = { year: '/yr', hour: '/hr', day: '/day', week: '/wk', month: '/mo' };
   const fmtSal = a => {
     const x = a.salary;
@@ -23,13 +53,16 @@
   const skillsFor = t => t === 'intern' ? profile.intern.skills : profile.skills;
   let ovTrack = 'all', skTrack = 'job';
   const PL_ICON = { ok: ['✓', 'var(--good)'], warn: ['!', 'var(--mid)'], fail: ['✕', 'var(--bad)'], unknown: ['?', 'var(--muted)'], info: ['i', 'var(--blue)'] };
-  const PL_HEAD = { ok: 'Fits your placement rules', warn: 'Placement rules: check with the employer', fail: 'Breaks your placement rules' };
-  const plBadge = pl => pl ? `<span class="apb ap-${pl.verdict}" title="${esc(PL_HEAD[pl.verdict])}">rules ${({ ok: '✓', warn: '?', fail: '✕' })[pl.verdict]}</span>` : '';
+  const PL_HEAD = { ok: 'Fits your placement rules', warn: 'Placement rules: check with the employer', unknown: 'Placement rules: the ad does not say, ask', fail: 'Breaks your placement rules' };
+  const plBadge = pl => pl ? `<span class="apb ap-${pl.verdict}" title="${esc(PL_HEAD[pl.verdict])}">rules ${({ ok: '✓', warn: '!', unknown: '?', fail: '✕' })[pl.verdict]}</span>` : '';
   const daysTo = iso => Math.ceil((new Date(iso + 'T23:59:59') - Date.now()) / 864e5);
   const longDate = iso => new Date(iso + 'T12:00:00').toLocaleDateString('en-GB', { day: 'numeric', month: 'long' });
 
   let apps = await S.getApps();
   let profile = await S.getProfile();
+  // Internships are hidden unless switched on in Settings; the records stay and show again when it is on
+  function applyInternVisibility() { document.body.classList.toggle('no-intern', !profile.showInternships); }
+  applyInternVisibility();
   let current = null; // the open drawer
 
   chrome.storage.onChanged.addListener(async ch => {
@@ -43,13 +76,16 @@
     const h = location.hash.slice(1) || 'overview';
     let view = h.split('=')[0];
     if (view === 'app') view = 'apps';
-    if (!['overview', 'apps', 'offers', 'intern', 'cv', 'settings', 'data'].includes(view)) view = 'overview';
+    if (!['overview', 'apps', 'followups', 'plan', 'templates', 'offers', 'intern', 'cv', 'settings', 'data'].includes(view)) view = 'overview';
     $$('.view').forEach(v => { v.hidden = v.id !== 'view-' + view; });
     $$('.side a').forEach(a => a.classList.toggle('active', a.dataset.view === view));
     if (h.startsWith('app=')) { const a = apps.find(x => x.id === h.slice(4)); if (a) openDrawer(a); }
     renderView(view);
   }
   window.addEventListener('hashchange', route);
+  // Interface language: i18n.js reloads the page when it changes
+  $('#langSel').value = profile.lang === 'ru' ? 'ru' : 'en';
+  $('#langSel').onchange = async () => { profile.lang = $('#langSel').value; await S.saveProfile(profile); };
   $$('[data-new]').forEach(b => b.onclick = () => openDrawer(null));
 
   function renderAll() {
@@ -63,11 +99,12 @@
     $('#navCount').textContent = apps.length || '';
     $('#navOffers').textContent = apps.filter(a => S.everReached(a, A.OFFER)).length || '';
     $('#navIntern').textContent = apps.filter(a => trackOf(a) === 'intern').length || '';
-    ({ intern: renderIntern, cv: renderCV, overview: renderOverview, apps: renderApps, offers: renderOffers, settings: renderSettings, data: () => {} })[v]();
+    $('#navFu').textContent = JT_Follow.queue(ovApps()).due.filter(x => !x.late).length || '';
+    ({ intern: renderIntern, cv: renderCV, overview: renderOverview, apps: renderApps, followups: renderFollowups, plan: renderPlan, templates: renderTemplates, offers: renderOffers, settings: renderSettings, data: () => {} })[v]();
   }
 
   // ---------- OVERVIEW ----------
-  const ovApps = () => ovTrack === 'all' ? apps : apps.filter(a => trackOf(a) === ovTrack);
+  const ovApps = () => !profile.showInternships ? apps.filter(a => trackOf(a) === 'job') : ovTrack === 'all' ? apps : apps.filter(a => trackOf(a) === ovTrack);
   $$('#ovTrack button').forEach(b => b.onclick = () => { ovTrack = b.dataset.t; renderOverview(); });
   function renderOverview() {
     $$('#ovTrack button').forEach(b => b.setAttribute('aria-pressed', b.dataset.t === ovTrack));
@@ -79,7 +116,7 @@
       { lbl: 'Applied', n: total, conv: total ? 'all time' : 'press Apply on a job site', c: '#5a6b7d' },
       { lbl: 'Responses', n: responded, conv: `${pct(responded, total)} of applications`, c: '#1f7fb0' },
       { lbl: 'Interviews', n: interviews, conv: `${pct(interviews, responded)} of responses`, c: '#7a4fc0' },
-      { lbl: 'Offers', n: offers, conv: `${pct(offers, interviews)} of interviews`, c: '#23905a' },
+      { lbl: 'Offers', n: offers, conv: `${pct(offers, interviews)} of interviews`, c: '#0f9d63' },
     ];
     $('#pipeline').innerHTML = stages.map(s => `
       <div class="stage"><div class="lbl">${s.lbl}</div><div class="num">${s.n}</div>
@@ -90,15 +127,23 @@
     const noresp = ovApps().filter(a => a.status === 'noresponse').length;
     const active = ovApps().filter(a => ['applied', 'screening', 'test', 'interview1', 'interview2', 'interview3', 'offer'].includes(a.status)).length;
     const week = ovApps().filter(a => daysSince(a.appliedAt) < 7).length;
-    const withChance = ovApps().filter(a => a.chance);
+    // Only scores you can trust go into the average; incomplete records are counted separately
+    const withChance = ovApps().filter(sure);
     const avg = withChance.length ? Math.round(withChance.reduce((s, a) => s + a.chance.score, 0) / withChance.length) : null;
+    const incomplete = ovApps().filter(a => a.chance && a.chance.verdict === 'incomplete').length;
+    const skipped = ovApps().filter(a => a.chance && a.chance.verdict === 'skip').length;
     $('#kpis').innerHTML = `<span>In progress: <b>${active}</b></span><span>Rejected: <b>${rejected}</b></span><span>No response: <b>${noresp}</b></span>
-      <span>Last 7 days: <b>${week}</b></span><span>Average fit: <b>${avg == null ? '—' : avg + '%'}</b></span>`;
+      <span>Last 7 days: <b>${week}</b></span><span title="Only applications with a full job ad">Average fit: <b>${avg == null ? '—' : avg + '%'}</b></span>
+      ${skipped ? `<span title="Applications the tracker now marks Skip: something in the ad ruled you out">Applied to Skip jobs: <b>${skipped}</b></span>` : ''}
+      ${incomplete ? `<span title="The job ad was not captured: open the job page and re-save, or paste the description">Incomplete: <b>${incomplete}</b></span>` : ''}`;
+    renderCalibration();
+    renderWhy();
 
     renderWeekly();
     renderPlatforms();
     renderToolsTop();
     renderAttention();
+    renderWeek();
   }
 
   function renderWeekly() {
@@ -115,17 +160,17 @@
     const max = Math.ceil(Math.max(4, ...buckets.map(b => b.n)) / 2) * 2;
     const W = 560, H = 200, pad = 26, bw = (W - pad) / weeks;
     let svg = `<svg viewBox="0 0 ${W} ${H + 24}" width="100%" role="img" aria-label="Applications per week">`;
-    [0, .5, 1].forEach(f => { const y = H - f * (H - 10); svg += `<line x1="${pad}" x2="${W}" y1="${y}" y2="${y}" stroke="#e3e9ef"/><text x="0" y="${y + 4}" font-size="11" fill="#5a6b7d">${Math.round(max * f)}</text>`; });
+    [0, .5, 1].forEach(f => { const y = H - f * (H - 10); svg += `<line x1="${pad}" x2="${W}" y1="${y}" y2="${y}" stroke="#e3e6ef"/><text x="0" y="${y + 4}" font-size="11" fill="#5a6b7d">${Math.round(max * f)}</text>`; });
     buckets.forEach((b, i) => {
       const x = pad + i * bw + 6, w = bw - 12;
       const h = b.n / max * (H - 10), hr = b.r / max * (H - 10);
-      svg += `<rect x="${x}" y="${H - h}" width="${w}" height="${h}" rx="3" fill="#b9d3e8"><title>${b.n} applied</title></rect>`;
-      svg += `<rect x="${x}" y="${H - hr}" width="${w}" height="${hr}" rx="3" fill="#1f6fa8"><title>${b.r} with a response</title></rect>`;
+      svg += `<rect x="${x}" y="${H - h}" width="${w}" height="${h}" rx="3" fill="#c3ccff"><title>${b.n} applied</title></rect>`;
+      svg += `<rect x="${x}" y="${H - hr}" width="${w}" height="${hr}" rx="3" fill="#2b45e8"><title>${b.r} with a response</title></rect>`;
       if (b.n) svg += `<text x="${x + w / 2}" y="${H - h - 5}" font-size="11" text-anchor="middle" fill="#1c2733">${b.n}</text>`;
       svg += `<text x="${x + w / 2}" y="${H + 16}" font-size="10.5" text-anchor="middle" fill="#5a6b7d">${b.s.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })}</text>`;
     });
     svg += '</svg>';
-    $('#weekly').innerHTML = svg + `<div class="legend"><span style="--c:#b9d3e8">Applied</span><span style="--c:#1f6fa8">Got a response</span></div>`;
+    $('#weekly').innerHTML = svg + `<div class="legend"><span style="--c:#c3ccff">Applied</span><span style="--c:#2b45e8">Got a response</span></div>`;
   }
 
   function renderPlatforms() {
@@ -136,9 +181,64 @@
     const max = rows[0][1].n;
     $('#platforms').innerHTML = rows.map(([p, v]) => `
       <div class="hbar"><span class="name" title="${esc(p)}">${esc(p)}</span>
-      <span class="track"><i style="width:${v.r / max * 100}%;background:#1f6fa8"></i><i style="width:${(v.n - v.r) / max * 100}%;background:#b9d3e8"></i></span>
+      <span class="track"><i style="width:${v.r / max * 100}%;background:#2b45e8"></i><i style="width:${(v.n - v.r) / max * 100}%;background:#c3ccff"></i></span>
       <span class="v">${v.n} · ${pct(v.r, v.n)}</span></div>`).join('') +
-      `<div class="legend"><span style="--c:#1f6fa8">Response</span><span style="--c:#b9d3e8">No response</span><span style="--c:transparent">right: total · response rate</span></div>`;
+      `<div class="legend"><span style="--c:#2b45e8">Response</span><span style="--c:#c3ccff">No response</span><span style="--c:transparent">right: total · response rate</span></div>`;
+  }
+
+  // Does the verdict mean anything? Replies and interviews per verdict, from your own history
+  function renderCalibration() {
+    const box = $('#calibration');
+    if (!box) return;
+    const rows = ['apply', 'tailor', 'ask', 'skip'].map(v => {
+      const list = ovApps().filter(a => a.chance && a.chance.verdict === v && daysSince(a.appliedAt) >= 14);
+      return { v, n: list.length, r: list.filter(a => S.everReached(a, A.RESPONDED)).length, i: list.filter(a => S.everReached(a, ['interview1', 'interview2', 'interview3', 'offer', 'accepted'])).length };
+    }).filter(x => x.n);
+    if (!rows.length) { box.innerHTML = '<p class="empty">After a few weeks this shows whether Apply jobs really answer more often than Skip jobs.</p>'; return; }
+    const max = Math.max(...rows.map(x => x.n));
+    box.innerHTML = rows.map(x => `<div class="hbar"><span class="name">${esc(A.VERDICTS[x.v].label)}</span>
+      <span class="track"><i style="width:${x.r / max * 100}%;background:#2b45e8"></i><i style="width:${(x.n - x.r) / max * 100}%;background:#c3ccff"></i></span>
+      <span class="v">${x.n} · ${pct(x.r, x.n)} reply · ${pct(x.i, x.n)} interview</span></div>`).join('') +
+      `<p class="hint" style="margin:8px 0 0">Applications older than two weeks. If Skip replies as often as Apply, the rules need changing: tell me which ads were wrong.</p>`;
+  }
+
+  // Reply and interview rate per factor: method, cover letter, CV, ad age, competition, requirements
+  function renderWhy() {
+    const box = $('#why');
+    if (!box) return;
+    const b = I.breakdown(ovApps(), { responded: a => S.everReached(a, A.RESPONDED), interviewed: a => S.everReached(a, A.INTERVIEW), minAgeDays: 7 });
+    if (b.total < 5) { box.innerHTML = '<p class="empty">After about 10 applications older than a week this shows what the ones that got a reply have in common.</p>'; return; }
+    const r = b.rejection;
+    const head = `<div class="why-head">
+      <div><b>${b.total}</b><span>applications older than a week</span></div>
+      <div><b>${pct(b.total - r.silent, b.total)}</b><span>got any reply</span></div>
+      <div><b>${r.n ? pct(r.fast, r.n) : '—'}</b><span>of rejections came within 3 days${r.median != null ? ` (median ${r.median} d)` : ''}</span></div>
+      <div><b>${r.silent}</b><span>never answered</span></div></div>`;
+    const reasonRows = Object.entries(r.reasons).filter(([k]) => k).sort((x, y) => y[1] - x[1]);
+    const verdict = [];
+    if (r.n >= 3 && r.fast / r.n >= 0.6) verdict.push('Most rejections arrive within 3 days: the CV is filtered before anyone talks to you. Change the CV and the first lines of the application, not your interview prep.');
+    const grp = t => b.groups.find(g => g.title === t);
+    const rate = x => x.n ? x.replied / x.n : 0;
+    const meth = grp('How you applied').rows.filter(x => x.n >= 5 && x.key !== 'Not recorded');
+    if (meth.length >= 2) { const s2 = meth.slice().sort((x, y) => rate(y) - rate(x)); if (rate(s2[0]) - rate(s2[s2.length - 1]) >= 0.1) verdict.push(`${s2[0].key} answers ${pct(s2[0].replied, s2[0].n)} of the time, ${s2[s2.length - 1].key} ${pct(s2[s2.length - 1].replied, s2[s2.length - 1].n)}.`); }
+    const crowd = grp('Applicants before you').rows.find(x => x.key === 'Over 100');
+    if (crowd && crowd.n >= 5 && !crowd.interview) verdict.push(`${crowd.n} applications went to ads with 100+ applicants and none led to an interview: apply in the first 2–3 days or skip them.`);
+    const exp = grp('What the ad demanded').rows.find(x => x.key === I.REQS[0].label);
+    if (exp && exp.n >= 5 && !exp.interview) verdict.push(`Ads that demand previous professional IT experience: ${exp.n} applied, ${exp.replied} replies, no interviews. Your freelance and home-lab work needs to be visible as experience, or target roles that train.`);
+    const vg = grp('Verdict when you applied');
+    const skipRow = vg && vg.rows.find(x => x.key === 'Skip');
+    if (skipRow && skipRow.n >= 5 && !skipRow.interview) verdict.push(`${skipRow.n} applications went to jobs marked Skip and none led to an interview. Those slots are better spent tailoring the CV for a Tailor CV or Apply job.`);
+    const tg = grp('CV tailored to the ad');
+    const ty = tg && tg.rows.find(x => x.key === 'Yes'), tn = tg && tg.rows.find(x => x.key === 'No');
+    if (ty && tn && ty.n >= 3 && tn.n >= 3) verdict.push(`Tailored CV: ${pct(ty.replied, ty.n)} replies. Same CV for everything: ${pct(tn.replied, tn.n)}.`);
+    const unknown = grp('How you applied').rows.find(x => x.key === 'Not recorded');
+    const tbl = g => `<div class="why-grp"><h3>${esc(g.title)}</h3><table class="why-t"><thead><tr><th></th><th>Sent</th><th>Reply</th><th>Interview</th><th>Rejected</th></tr></thead><tbody>${g.rows.map(x => `
+      <tr><td>${esc(x.key)}</td><td>${x.n}</td><td><span class="bar" style="--w:${x.n ? x.replied / x.n * 100 : 0}%"></span>${pct(x.replied, x.n)}</td><td>${pct(x.interview, x.n)}</td><td>${x.rejected}</td></tr>`).join('')}</tbody></table></div>`;
+    box.innerHTML = head +
+      (verdict.length ? `<ul class="why-v">${verdict.map(v => `<li>${esc(v)}</li>`).join('')}</ul>` : '') +
+      `<div class="why-grid">${b.groups.filter(g => g.rows.length > 1 || !/^(Not recorded|Unknown)$/.test(g.rows[0] ? g.rows[0].key : 'Unknown')).map(tbl).join('')}
+        ${reasonRows.length ? `<div class="why-grp"><h3>Reasons employers gave</h3><table class="why-t"><tbody>${reasonRows.map(([k, n]) => `<tr><td>${esc(I.label(I.REASONS, k))}</td><td>${n}</td></tr>`).join('')}</tbody></table></div>` : ''}</div>` +
+      (unknown && unknown.n / b.total > 0.5 ? `<p class="hint" style="margin:10px 0 0">${unknown.n} applications have no method recorded (saved before version 3.2). New ones are filled in automatically from the button you press; for older ones open the application and set it.</p>` : '');
   }
 
   function renderToolsTop() {
@@ -147,11 +247,46 @@
     const rows = Object.entries(cnt).sort((a, b) => b[1] - a[1]).slice(0, 12);
     if (!rows.length) { $('#toolsTop').innerHTML = '<p class="empty">After your first applications this lists the skills worth brushing up before interviews.</p>'; return; }
     const max = rows[0][1];
-    const col = t => ({ strong: '#5fb487', basic: '#e0ae4a', none: '#d9776c' })[profile.skills[t] || 'none'];
+    const col = t => ({ strong: '#5fb487', basic: '#f2c25c', none: '#f08a8c' })[profile.skills[t] || 'none'];
     const miss = Object.entries(cnt).filter(([t]) => (profile.skills[t] || 'none') === 'none').sort((a, b) => b[1] - a[1]).slice(0, 4).map(([t]) => t);
     $('#toolsTop').innerHTML = rows.map(([t, n]) => `
       <div class="hbar"><span class="name" title="${esc(t)}">${esc(t)}</span><span class="track"><i style="width:${n / max * 100}%;background:${col(t)}"></i></span><span class="v">${n}×</span></div>`).join('') +
       (miss.length ? `<p class="hint" style="margin:10px 0 0">Learn first: <b>${miss.map(esc).join(', ')}</b></p>` : '');
+  }
+
+  // Status groups for the face badges: waiting, sent, talking, offer, rejected, closed by you (declined or withdrawn)
+  const ST_GROUP = { applied: 'sent', screening: 'talk', test: 'talk', interview1: 'talk', interview2: 'talk', interview3: 'talk', offer: 'win', accepted: 'win', declined: 'closed', rejected: 'lost', withdrawn: 'closed', noresponse: 'wait' };
+  const stGroup = s => ST_GROUP[s] || 'wait';
+
+  // Next 7 days, one line per application: follow-ups due, next steps and offer deadlines
+  function renderWeek() {
+    const day0 = new Date(); day0.setHours(0, 0, 0, 0);
+    const col = d => { const x = new Date(d); x.setHours(0, 0, 0, 0); return Math.round((x - day0) / 864e5); };
+    const addWorking = n => { const d = new Date(day0); while (n > 0) { d.setDate(d.getDate() + 1); if (d.getDay() % 6) n--; } return d; };
+    const rows = new Map();
+    const put = (a, c, kind, tip) => {
+      if (c < 0 || c > 6) return;
+      if (!rows.has(a.id)) rows.set(a.id, { a, marks: [] });
+      rows.get(a.id).marks.push({ c, kind, tip });
+    };
+    const q = JT_Follow.queue(ovApps());
+    q.due.filter(x => !x.late).forEach(x => put(x.a, 0, 'fu', x.n ? 'Second follow-up due' : 'Follow-up due'));
+    q.soon.forEach(x => put(x.a, col(addWorking(x.inDays)), 'fu', x.n ? 'Second follow-up' : 'First follow-up'));
+    ovApps().forEach(a => {
+      if (a.nextDate && !['rejected', 'withdrawn', 'noresponse', 'accepted', 'declined'].includes(a.status)) put(a, Math.max(0, col(a.nextDate + 'T12:00')), 'step', 'Next step');
+      if (a.status === 'offer' && a.offer && a.offer.deadline) put(a, col(a.offer.deadline + 'T12:00'), 'offer', 'Reply to the offer');
+    });
+    const first = r => Math.min(...r.marks.map(m => m.c));
+    const list = [...rows.values()].sort((x, y) => first(x) - first(y)).slice(0, 7);
+    const days = [...Array(7)].map((_, i) => { const d = new Date(day0); d.setDate(d.getDate() + i); return d; });
+    const head = days.map((d, i) => `<span class="${i ? '' : 'today'}${d.getDay() % 6 ? '' : ' we'}">${i ? d.toLocaleDateString('en-GB', { weekday: 'short' }) : 'Today'}<b>${d.getDate()}</b></span>`).join('');
+    if (!list.length) { $('#weekLine').innerHTML = `<div class="wk"><div class="wk-head"><span></span>${head}</div></div><p class="empty">Nothing planned this week. Follow-ups and next steps you set on an application show up here.</p>`; return; }
+    $('#weekLine').innerHTML = `<div class="wk"><div class="wk-head"><span></span>${head}</div>${list.map(r => `
+      <button class="wk-row" data-open="${r.a.id}" type="button"><span class="wk-name"><b>${esc(r.a.company || r.a.title || 'Untitled')}</b><small>${esc(r.a.company ? r.a.title || '' : '')}</small></span>${days.map((_, i) => {
+        const m = r.marks.filter(x => x.c === i);
+        return `<span class="wk-cell${i ? '' : ' today'}">${m.map(x => `<i class="k-${x.kind}" title="${esc(x.tip)}"></i>`).join('')}</span>`;
+      }).join('')}</button>`).join('')}</div>`;
+    $$('#weekLine [data-open]').forEach(b => b.onclick = () => openDrawer(ovApps().find(a => a.id === b.dataset.open)));
   }
 
   function renderAttention() {
@@ -168,8 +303,9 @@
         const cnt = (a.contacts || []).filter(c => c.type !== 'name').length;
         const ctext = cnt ? ` · ${cnt} contact${cnt === 1 ? '' : 's'}` : '';
         if ((fu.length >= 2 && dl >= 10) || d >= 35) items.push({ a, prio: 2, text: `${d} days without a reply${fu.length ? `, ${fu.length} follow-up${fu.length === 1 ? '' : 's'}` : ''}`, action: 'noresponse' });
-        else if (fu.length === 0 && d >= 7) items.push({ a, prio: 1, text: `${d} days without a reply: time to follow up${ctext}`, fu: true });
-        else if (fu.length === 1 && dl >= 7) items.push({ a, prio: 1, text: `Followed up ${dl} days ago: you can send a second one${ctext}`, fu: true });
+        // First nudge after 4 working days: recruiters shortlist in the first week, a message on day 10 is too late
+        else if (fu.length === 0 && I.workingDaysSince(a.appliedAt) >= 4) items.push({ a, prio: 1, text: `${I.workingDaysSince(a.appliedAt)} working days without a reply: time to follow up${ctext || ' · find a recruiter or hiring manager on LinkedIn first'}`, fu: true });
+        else if (fu.length === 1 && I.workingDaysSince(fu[0].at) >= 5) items.push({ a, prio: 1, text: `Followed up ${dl} days ago: you can send a second one${ctext}`, fu: true });
       }
       if (a.status === 'offer' && a.offer && a.offer.deadline) items.push({ a, prio: 0, text: `Reply to the offer by ${fmtDate(a.offer.deadline)}` });
     });
@@ -201,11 +337,12 @@
   function renderAppsRows() {
     const qs = $('#fSearch').value.trim().toLowerCase();
     const st = $('#fStatus').value, pl = $('#fPlatform').value, ca = $('#fCategory').value, sort = $('#fSort').value;
-    const tr = $('#fTrack').value;
+    const tr = profile.showInternships ? $('#fTrack').value : 'job';
     let list = apps.filter(a => (!tr || trackOf(a) === tr) &&
       (!st || a.status === st) && (!pl || a.platform === pl) && (!ca || a.category === ca) &&
       (!qs || [a.title, a.company, a.location, a.notes, a.ticket].join(' ').toLowerCase().includes(qs)));
-    if (sort === 'chance') list.sort((x, y) => ((y.chance || {}).score || 0) - ((x.chance || {}).score || 0));
+    const vr = a => (a.chance && a.chance.verdict in V_RANK ? V_RANK[a.chance.verdict] : 5);
+    if (sort === 'chance') list.sort((x, y) => vr(x) - vr(y) || ((y.chance || {}).score || 0) - ((x.chance || {}).score || 0));
     else if (sort === 'salary') list.sort((x, y) => ((y.salary || {}).annualMax || 0) - ((x.salary || {}).annualMax || 0));
     else list.sort((x, y) => new Date(y.appliedAt) - new Date(x.appliedAt));
 
@@ -219,9 +356,9 @@
     $('#appsBody').innerHTML = list.map(a => `
       <tr data-id="${a.id}">
         <td><span class="ticket">${esc(a.ticket)}</span></td>
-        <td class="nowrap">${a.chance ? `<span class="chance ${chanceClass(a.chance.score)}">${a.chance.score}%</span>` : '—'}${trackOf(a) === 'intern' ? ' ' + plBadge(a.placement) : ''}</td>
+        <td class="nowrap">${fitPill(a.chance)}${a.dupOf ? ` <span class="tag" title="Looks like the same job as ${esc(a.dupOf)}">dup</span>` : ''}${trackOf(a) === 'intern' ? ' ' + plBadge(a.placement) : ''}</td>
         <td class="job"><b title="${esc(a.title)}">${trackOf(a) === 'intern' ? '<span class="trk">Internship</span>' : ''}${esc(a.title || 'Untitled')}</b><span title="${esc([a.company, a.location].filter(Boolean).join(' · '))}">${esc([a.company, a.location].filter(Boolean).join(' · '))}</span></td>
-        <td><select class="st-select" data-st="${a.id}" aria-label="Status" style="background-image:radial-gradient(circle,${A.statusColor(a.status)} 60%,transparent 62%)">${stOpts(a.status)}</select></td>
+        <td class="nowrap"><select class="st-select st-${stGroup(a.status)}" data-st="${a.id}" aria-label="Status">${stOpts(a.status)}</select>${(a.followUps || []).length ? ` <span class="tag fu-tag" title="Follow-ups sent: ${a.followUps.length}, last on ${fmtDate(a.followUps[a.followUps.length - 1].at)}">✉ ${a.followUps.length}</span>` : ''}</td>
         <td class="nowrap">${fmtDate(a.appliedAt)}</td>
         <td>${fmtSal(a)}</td>
         <td class="c-plat">${esc(a.platform || '—')}</td>
@@ -229,22 +366,34 @@
         <td class="c-cat nowrap">${esc(SHORT_CAT[a.category] || a.category || '—')}</td>
       </tr>`).join('');
     $$('#appsBody tr').forEach(tr => tr.onclick = e => { if (e.target.closest('select')) return; openDrawer(apps.find(a => a.id === tr.dataset.id)); });
-    $$('#appsBody .st-select').forEach(s => { s.onclick = e => e.stopPropagation(); s.onchange = () => S.updateApp(s.dataset.st, { status: s.value }); });
+    $$('#appsBody .st-select').forEach(s => { s.onclick = e => e.stopPropagation(); s.onchange = () => changeStatus(s.dataset.st, s.value); });
   }
 
   // ---------- DRAWER ----------
-  function ring(score) {
-    const r = 36, c = 2 * Math.PI * r, col = score >= 70 ? '#23905a' : score >= 50 ? '#b47a12' : '#c0463b';
-    return `<svg class="score-ring" viewBox="0 0 84 84" role="img" aria-label="Fit ${score}%"><circle cx="42" cy="42" r="${r}" fill="none" stroke="#e3e9ef" stroke-width="8"/>
-      <circle cx="42" cy="42" r="${r}" fill="none" stroke="${col}" stroke-width="8" stroke-linecap="round" stroke-dasharray="${c * score / 100} ${c}" transform="rotate(-90 42 42)"/>
-      <text x="42" y="48" text-anchor="middle" font-size="19" font-weight="700" fill="${col}">${score}%</text></svg>`;
+  const V_COL = { apply: '#0f9d63', tailor: '#2f7fb5', ask: '#c98200', skip: '#e0393e', incomplete: '#7a8794' };
+  function ring(score, ch) {
+    const unknown = ch && ch.verdict === 'incomplete';
+    const r = 36, c = 2 * Math.PI * r, col = ch && ch.verdict ? V_COL[ch.verdict] : score >= 70 ? '#0f9d63' : score >= 50 ? '#c98200' : '#e0393e';
+    const label = ch ? A.display(ch).text : score + '%';
+    return `<svg class="score-ring" viewBox="0 0 84 84" role="img" aria-label="Fit ${esc(label)}"><circle cx="42" cy="42" r="${r}" fill="none" stroke="#e3e6ef" stroke-width="8"/>
+      ${unknown ? '' : `<circle cx="42" cy="42" r="${r}" fill="none" stroke="${col}" stroke-width="8" stroke-linecap="round" stroke-dasharray="${c * score / 100} ${c}" transform="rotate(-90 42 42)"/>`}
+      <text x="42" y="48" text-anchor="middle" font-size="19" font-weight="700" fill="${col}">${esc(label)}</text></svg>`;
+  }
+  function gatesHtml(c) {
+    const g = c.gates || { blocks: [], asks: [] };
+    const q = c.quality && !c.quality.ok ? c.quality.issues.filter(i => i.hard) : [];
+    if (!q.length && !g.blocks.length && !g.asks.length) return '';
+    return `<ul class="aplist gates">${q.map(i => `<li><i style="color:#7a8794">?</i><span>${esc(i.text)}</span></li>`).join('')}${g.blocks.map(b => `<li><i style="color:#e0393e">✕</i><span>${esc(b.text)}</span></li>`).join('')}${g.asks.map(b => `<li><i style="color:#c98200">!</i><span>${esc(b.text)}</span></li>`).join('')}</ul>`;
   }
 
   function analysisHtml(a) {
     if (!a.chance) return '<p class="empty">Paste the job description below and press Re-analyse.</p>';
     const c = a.chance;
-    return `<div class="score-card">${ring(c.score)}<div style="flex:1"><b>Fit: ${esc(c.label)}</b>
-      <ul class="reasons">${c.reasons.map(r => `<li><span>${esc(r.text)}</span><span class="d" style="color:${r.delta == null ? '#5a6b7d' : r.delta > 0 ? '#23905a' : r.delta < 0 ? '#c0463b' : '#5a6b7d'}">${r.delta == null ? 'base' : r.delta > 0 ? '+' + r.delta : r.delta === 0 ? 'tip' : r.delta}</span></li>`).join('')}</ul></div></div>
+    const d = A.display(c);
+    const conf = c.verdict && c.verdict !== 'incomplete' ? ({ high: ' · confident', medium: ' · fairly sure', low: ' · rough guess' })[c.confidence] || '' : '';
+    return `<div class="score-card">${ring(c.score, c)}<div style="flex:1"><b style="color:${c.verdict ? V_COL[c.verdict] : 'inherit'}">${esc(c.verdict ? d.label : 'Fit: ' + c.label)}</b><span class="hint">${esc(conf)}</span>${c.verdict ? `<div class="hint" style="margin:2px 0 0">${esc(c.verdict === 'incomplete' ? d.hint + ', or paste the description below and press Re-analyse' : d.hint)}</div>` : ''}
+      ${gatesHtml(c)}
+      <ul class="reasons">${(c.verdict === 'incomplete' ? [] : c.reasons).map(r => `<li><span>${esc(r.text)}</span><span class="d" style="color:${r.delta == null ? '#5a6b7d' : r.delta > 0 ? '#0f9d63' : r.delta < 0 ? '#e0393e' : '#5a6b7d'}">${r.delta == null ? 'base' : r.delta > 0 ? '+' + r.delta : r.delta === 0 ? 'tip' : r.delta}</span></li>`).join('')}</ul></div></div>
       <div class="tools">${c.matched.map(t => `<span class="t s">${esc(t)}</span>`).join('')}${c.basic.map(t => `<span class="t b">${esc(t)}</span>`).join('')}${c.missing.map(t => `<span class="t m">${esc(t)}</span>`).join('')}</div>
       ${c.missing.length ? `<p class="hint" style="margin:8px 0 0">Prepare for the interview: ${c.missing.map(esc).join(', ')}.</p>` : ''}`;
   }
@@ -290,23 +439,274 @@
       <div class="checklist">${CHECK_ITEMS.map(([k, l]) => `<label class="check"><input type="checkbox" data-k="${k}" ${ck[k] ? 'checked' : ''}> ${esc(l)}</label>`).join('')}</div>`;
   }
 
+  // ---------- CV + COVER LETTER PROMPT ----------
+  // Builds a prompt for Claude or ChatGPT from this ad and your fact bank. Nothing is sent: it goes to the clipboard.
+  function renderCvPrompt(a) {
+    const box = $('#cvPanel'); if (!box || !window.JT_Prompt) return;
+    const P = window.JT_Prompt;
+    const v = a.chance && a.chance.verdict;
+    const asks = P.wantsLetter(a.description);
+    box.innerHTML = `
+      <div class="row-between"><h2>CV for this job</h2><span class="hint" style="margin:0">${v === 'skip' ? 'Marked Skip: probably not worth tailoring' : asks ? 'The ad asks for a cover letter' : 'No cover letter asked for'}</span></div>
+      <p class="hint">Your CV from the CV &amp; ATS page, reordered so this ad's tools come first, and a cover letter built from the same lines. Edit them, then download Word or PDF. Nothing is invented.</p>
+      <div class="btns"><a class="btn primary" href="tailor.html?app=${encodeURIComponent(a.id)}" target="_blank">Tailor CV</a><a class="btn" href="tailor.html?app=${encodeURIComponent(a.id)}&tab=letter" target="_blank">Cover letter</a></div>
+      <details class="howto" style="margin-top:12px"><summary>Or rewrite it with an AI chat (prompt to copy)</summary>
+        <div class="form-grid" style="margin-top:8px">
+          <label class="full">Why this employer, in your own words (needed for a letter)<textarea id="cvWhy" rows="2" placeholder="e.g. You support three NHS trusts, and I want my first IT job to be one where the fix matters to someone's day.">${esc(a.whyThem || '')}</textarea></label>
+          <label class="check"><input type="checkbox" id="cvLetter" ${asks ? 'checked' : ''}> Also write a cover letter</label>
+        </div>
+        <div class="btns" style="margin-top:10px"><button class="btn" id="cvCopy">Copy prompt</button></div>
+      </details>
+      <p class="msg" id="cvMsg" role="status"></p>`;
+    $('#cvWhy').onchange = async () => { a.whyThem = $('#cvWhy').value.trim(); await S.updateApp(a.id, { whyThem: a.whyThem }); };
+    $('#cvCopy').onclick = async () => {
+      const cvText = ((await getCvs())[trackOf(a) === 'intern' ? 'intern' : 'job'] || {}).text || '';
+      const r = P.build(a, profile, { why: $('#cvWhy').value, letter: $('#cvLetter').checked, cvText });
+      if (!r.ok) { $('#cvMsg').textContent = r.error; return; }
+      try { await navigator.clipboard.writeText(r.text); $('#cvMsg').textContent = 'Copied. Paste it into Claude or ChatGPT. When you send the tailored CV, set "CV tailored to this ad" to Yes below.'; }
+      catch (e) { $('#cvMsg').textContent = 'Could not copy: the browser blocked the clipboard. Try again after clicking on the page.'; }
+    };
+  }
+
+  // ---------- FOLLOW-UPS VIEW ----------
+  // Records a follow-up on an application: when, how and to whom. The first one sets a reminder a week later.
+  async function markFollowUp(a, { channel = 'email', to = '', at } = {}) {
+    const list = (a.followUps || []).concat([{ at: at || new Date().toISOString(), channel, to }]);
+    const next = new Date(Date.now() + 7 * 864e5).toISOString().slice(0, 10);
+    a.followUps = list;
+    if (list.length < 2) a.nextDate = next;
+    await S.updateApp(a.id, { followUps: list, nextDate: a.nextDate || '' });
+    apps = await S.getApps();
+    return list;
+  }
+  const emailOf = a => (JT_Extract.cleanContacts(a.contacts || []).find(c => c.type === 'email') || {}).value || '';
+  // Opens the email in the chosen client. With several Gmail accounts a small menu next to the button
+  // asks which one to send from; the last one used is listed first.
+  function sendFrom(anchor) {
+    const list = (profile.gmailAccounts || []).filter(Boolean);
+    if ((profile.mailClient || 'gmail') !== 'gmail' || list.length < 2) return Promise.resolve(list[0] || '');
+    const last = profile.lastGmail && list.includes(profile.lastGmail) ? profile.lastGmail : list[0];
+    const ordered = [last].concat(list.filter(x => x !== last));
+    return new Promise(resolve => {
+      $$('.acct-menu').forEach(m => m.remove());
+      const menu = document.createElement('div');
+      menu.className = 'acct-menu';
+      menu.setAttribute('role', 'menu');
+      menu.innerHTML = `<p>Send from</p>${ordered.map(x => `<button type="button" role="menuitem" data-acct="${esc(x)}">${esc(x)}</button>`).join('')}`;
+      document.body.appendChild(menu);
+      const r = anchor.getBoundingClientRect();
+      menu.style.top = (window.scrollY + r.bottom + 4) + 'px';
+      menu.style.left = Math.max(8, Math.min(window.scrollX + r.left, window.scrollX + document.documentElement.clientWidth - menu.offsetWidth - 8)) + 'px';
+      const done = v => { menu.remove(); document.removeEventListener('mousedown', outside, true); document.removeEventListener('keydown', esc_); resolve(v); };
+      const outside = e => { if (!menu.contains(e.target)) done(null); };
+      const esc_ = e => { if (e.key === 'Escape') done(null); };
+      menu.querySelectorAll('[data-acct]').forEach(b => b.onclick = async () => { profile.lastGmail = b.dataset.acct; await S.saveProfile(profile); done(b.dataset.acct); });
+      setTimeout(() => { document.addEventListener('mousedown', outside, true); document.addEventListener('keydown', esc_); }, 0);
+      menu.querySelector('button').focus();
+    });
+  }
+  async function openMail(anchor, to, subject, body) {
+    const F = JT_Follow;
+    // null: the menu was closed without choosing. The browser still allows the new tab, the choice comes within a second of the click.
+    const account = await sendFrom(anchor);
+    if (account === null) return false;
+    window.open((F.links[profile.mailClient] || F.links.gmail)(to, subject, body, account), '_blank');
+    return true;
+  }
+  function openEmail(a, anchor) {
+    const F = JT_Follow, to = emailOf(a);
+    const c = JT_Extract.cleanContacts(a.contacts || []).find(x => x.type === 'email') || null;
+    const msg = F.build(a, 'email', c, profile);
+    return openMail(anchor, to, msg.subject, msg.body);
+  }
+
+  // Everything waiting for a reply in one list: who to write to, where to find them, one button to write
+  function contactChips(a, list) {
+    return JT_Extract.cleanContacts(list).map(c => {
+      const label = esc(c.name ? c.name : c.value);
+      if (c.type === 'linkedin') return `<a class="fu-c fu-link" href="${esc(c.value)}" target="_blank" rel="noopener"><b>in</b> ${label}</a>`;
+      if (c.type === 'email') return `<span class="fu-c"><b>✉</b> ${esc(c.value)}</span>`;
+      return `<a class="fu-c fu-link" href="tel:${esc(String(c.value).replace(/\s/g, ''))}"><b>☎</b> ${esc(c.name ? c.name + ' · ' : '')}${esc(c.value)}</a>`;
+    }).join('');
+  }
+  function findLinks(a) {
+    const F = JT_Follow, co = a.company || '';
+    if (!co) return '<span class="hint" style="margin:0">Add the company name to search for contacts.</span>';
+    const agency = F.isAgency(a);
+    return [
+      `<a class="btn small" href="${esc(F.links.linkedinPeople(co, agency ? 'IT recruitment consultant' : 'talent acquisition'))}" target="_blank" rel="noopener">${agency ? 'Agency consultants' : 'Recruiters'} on LinkedIn</a>`,
+      agency ? '' : `<a class="btn small" href="${esc(F.links.linkedinPeople(co, 'IT manager'))}" target="_blank" rel="noopener">IT manager on LinkedIn</a>`,
+      `<a class="btn small" href="${esc(F.links.googleEmail(co))}" target="_blank" rel="noopener">Careers email (Google)</a>`,
+    ].join('');
+  }
+  function renderFollowups() {
+    const F = JT_Follow;
+    const q = F.queue(ovApps());
+    const missing = [!profile.signName && 'your name', !profile.signPhone && 'phone', !profile.pitch && 'a short pitch', !profile.highlights && 'one or two sentences about you'].filter(Boolean);
+    $('#fuSetup').innerHTML = missing.length ? `<div class="panel fu-setup"><b>Fill in once so every message is signed and says who you are:</b> ${esc(missing.join(', '))}. <a href="#settings" class="btn small primary" style="margin-left:8px">Open settings</a></div>` : '';
+    const fresh = q.due.filter(x => !x.late);
+    $('#fuDueN').textContent = q.due.length ? `${fresh.length} fresh · ${q.due.length - fresh.length} older · ${q.due.filter(x => x.contacts.length).length} with a contact` : '';
+    const ago = a => { const d = daysSince(a.appliedAt); return d === 0 ? 'today' : d === 1 ? 'yesterday' : `${d} days ago`; };
+    const head = (a, extra) => `<div class="what"><b>${a.ticket ? `<span class="ticket">${esc(a.ticket)}</span> ` : ''}${esc(a.title || 'Untitled')}${a.company ? ' — ' + esc(a.company) : ''}</b><span>${F.isAgency(a) ? 'Agency' : 'Employer'} · applied ${ago(a)}${extra ? ' · ' + extra : ''}</span></div>`;
+    $('#fuDue').innerHTML = q.due.length ? q.due.map(({ a, n, contacts, late }, i) => `
+      ${late && (i === 0 || !q.due[i - 1].late) ? '<h3 class="sub3">Over two weeks old: one short check-in at most, newer applications come first</h3>' : ''}
+      <div class="fu-card">
+        <div class="row-between">${head(a, n ? 'second follow-up' : 'first follow-up')}
+          <div class="btns"><button class="btn small primary" data-mail="${a.id}">${emailOf(a) ? 'Email' : 'Email (add the address)'}</button><button class="btn small" data-sent="${a.id}">Mark as sent</button><button class="btn small" data-fu="${a.id}">Edit message</button><button class="btn small" data-nr="${a.id}" title="Closed or not worth chasing">No response</button></div></div>
+        <div class="fu-who">${contacts.length ? `<span class="fu-lbl">Write to:</span>${contactChips(a, contacts)}` : `<span class="fu-lbl">No contact in the ad. Find one:</span>${findLinks(a)}`}</div>
+        ${emailOf(a) ? '' : `<div class="fu-addmail"><input type="email" data-addmail="${a.id}" placeholder="Paste the recruiter's or company's email" aria-label="Email"><button class="btn small" data-savemail="${a.id}">Save email</button></div>`}
+        <p class="msg fu-note" data-note="${a.id}" role="status"></p>
+      </div>`).join('') : '<p class="empty">Nothing to send today. Applications show up here 4 working days after you apply.</p>';
+    $('#fuSoon').innerHTML = q.soon.length ? q.soon.slice(0, 25).map(({ a, n, inDays, contacts }) => `
+      <div class="att">${head(a, `${n ? 'second' : 'first'} follow-up in ${inDays} working day${inDays === 1 ? '' : 's'}${contacts.length ? ` · ${contacts.length} contact${contacts.length === 1 ? '' : 's'}` : ''}`)}
+      <div class="btns"><button class="btn small" data-open="${a.id}">Open</button></div></div>`).join('') + (q.soon.length > 25 ? `<p class="empty">and ${q.soon.length - 25} more</p>` : '') : '<p class="empty">Nothing coming up.</p>';
+    $('#fuDone').innerHTML = q.done.length ? q.done.map(({ a, days }) => `
+      <div class="att">${head(a, `last message ${days} day${days === 1 ? '' : 's'} ago`)}
+      <div class="btns">${days >= 7 ? `<button class="btn small" data-nr="${a.id}">Mark as no response</button>` : ''}<button class="btn small" data-open="${a.id}">Open</button></div></div>`).join('') : '<p class="empty">None yet.</p>';
+    const find = id => apps.find(a => a.id === id);
+    $$('#view-followups [data-fu]').forEach(b => b.onclick = () => openDrawer(find(b.dataset.fu), { focusFollowUp: true }));
+    $$('#view-followups [data-open]').forEach(b => b.onclick = () => openDrawer(find(b.dataset.open)));
+    $$('#view-followups [data-nr]').forEach(b => b.onclick = async () => { await S.updateApp(b.dataset.nr, { status: 'noresponse' }); });
+    const note = (id, t) => { const el = $(`#view-followups [data-note="${id}"]`); if (el) el.textContent = t; };
+    $$('#view-followups [data-mail]').forEach(b => b.onclick = async () => {
+      const a = find(b.dataset.mail);
+      if (!await openEmail(a, b)) return;
+      note(a.id, emailOf(a) ? 'Email opened in a new tab. After you press Send there, come back and press Mark as sent.' : 'Email opened without an address: add it in the To field. After sending, press Mark as sent.');
+    });
+    $$('#view-followups [data-sent]').forEach(b => b.onclick = async () => {
+      const a = find(b.dataset.sent);
+      await markFollowUp(a, { channel: 'email', to: emailOf(a) });
+      renderFollowups();
+    });
+    $$('#view-followups [data-savemail]').forEach(b => b.onclick = async () => {
+      const a = find(b.dataset.savemail), v = $(`#view-followups [data-addmail="${a.id}"]`).value.trim();
+      if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(v)) { note(a.id, 'That does not look like an email address.'); return; }
+      await S.updateApp(a.id, { contacts: (a.contacts || []).concat([{ type: 'email', value: v.toLowerCase(), name: '', source: 'added manually' }]) });
+      apps = await S.getApps(); renderFollowups();
+    });
+  }
+
+  // ---------- TEMPLATES ----------
+  // Edited templates are kept under 'templates' in storage; the job boxes are kept for the session only
+  async function getTemplates() { const { templates } = await S.get('templates'); return templates || {}; }
+  async function renderTemplates() {
+    const T = JT_Templates, saved = await getTemplates(), all = T.merge(saved);
+    const job = () => ({ title: $('#tJob').value.trim(), company: $('#tCo').value.trim(), name: $('#tName').value.trim() });
+    $('#tplList').innerHTML = T.ORDER.map(k => {
+      const t = all[k];
+      return `<div class="panel tpl" data-tpl="${k}">
+        <div class="row-between"><h2>${esc(t.title)}</h2><span class="hint" style="margin:0" data-left="${k}"></span></div>
+        ${k === 'speculative' ? `<label>Subject<input type="text" data-subj="${k}" value="${esc(t.subject)}"></label>` : ''}
+        <textarea rows="${Math.min(18, Math.max(4, t.body.split('\n').length + 1))}" data-body="${k}" spellcheck="true">${esc(t.body)}</textarea>
+        <div class="btns" style="margin-top:8px"><button class="btn primary" data-copy="${k}">Copy</button>${k === 'speculative' ? `<button class="btn" data-mailt="${k}">Open in email</button>` : ''}<button class="btn" data-reset="${k}"${saved[k] ? '' : ' hidden'}>Reset to default</button></div>
+        <p class="msg" data-tmsg="${k}" role="status"></p></div>`;
+    }).join('');
+    const say = (k, t) => { $(`[data-tmsg="${k}"]`).textContent = t; };
+    const text = k => T.fill($(`[data-body="${k}"]`).value, job(), profile);
+    const left = k => { const l = T.leftovers(text(k)); $(`[data-left="${k}"]`).textContent = l.length ? `To fill in: ${l.join(' ')}` : ''; };
+    T.ORDER.forEach(left);
+    ['#tJob', '#tCo', '#tName'].forEach(id => $(id).oninput = () => T.ORDER.forEach(left));
+    const save = async k => {
+      const cur = await getTemplates();
+      cur[k] = { body: $(`[data-body="${k}"]`).value, ...($(`[data-subj="${k}"]`) ? { subject: $(`[data-subj="${k}"]`).value } : {}) };
+      await S.set({ templates: cur });
+      $(`[data-reset="${k}"]`).hidden = false;
+    };
+    $$('#tplList [data-body], #tplList [data-subj]').forEach(el => el.oninput = () => { const k = el.dataset.body || el.dataset.subj; left(k); clearTimeout(el._t); el._t = setTimeout(() => save(k), 400); });
+    $$('#tplList [data-copy]').forEach(b => b.onclick = async () => {
+      const k = b.dataset.copy;
+      try { await navigator.clipboard.writeText(text(k)); say(k, T.leftovers(text(k)).length ? 'Copied. Replace what is still in [brackets] before you send it.' : 'Copied.'); }
+      catch (e) { say(k, 'The browser blocked the clipboard: select the text and press Ctrl+C.'); }
+    });
+    $$('#tplList [data-mailt]').forEach(b => b.onclick = async () => {
+      const k = b.dataset.mailt;
+      if (await openMail(b, $('#tTo').value.trim(), T.fill($(`[data-subj="${k}"]`).value, job(), profile), text(k))) say(k, 'Opened. Attach your CV before you send it.');
+    });
+    $$('#tplList [data-reset]').forEach(b => b.onclick = async () => {
+      if (!confirm('Put this template back to the default text?')) return;
+      const cur = await getTemplates(); delete cur[b.dataset.reset]; await S.set({ templates: cur }); renderTemplates();
+    });
+  }
+
+  // ---------- WEEKLY PLAN ----------
+  // Ticks and the pasted AI plan are kept per week under 'plans' in storage: { '2026-10-26': { done, ai, aiDone } }
+  const lang = () => profile.lang === 'ru' ? 'ru' : 'en';
+  async function getWeekPlan(key) { const { plans } = await S.get('plans'); return { plans: plans || {}, w: { done: {}, ai: '', aiDone: {}, ...((plans || {})[key] || {}) } }; }
+  async function saveWeekPlan(key, w) {
+    const { plans } = await S.get('plans');
+    const all = { ...(plans || {}), [key]: w };
+    // Keep the last 12 weeks
+    Object.keys(all).sort().slice(0, -12).forEach(k => delete all[k]);
+    await S.set({ plans: all });
+  }
+  function weekStats(r) {
+    const row = (l, v, note) => `<div class="pl-stat"><span>${esc(l)}</span><b>${v}</b>${note ? `<i>${esc(note)}</i>` : ''}</div>`;
+    return row('Applications', `${r.applied} / ${r.target}`) +
+      row('CV tailored', r.tailored, r.applied ? pct(r.tailored, r.applied) : '') +
+      row('Cover letters', r.letters) +
+      row('Follow-ups sent', r.followUps) +
+      row('Replies', r.replies) +
+      row('Interviews', r.interviews) +
+      row('Rejections', r.rejections, r.fastRejections ? `${r.fastRejections} within 3 days` : '') +
+      (r.skip ? row('Applied to Skip jobs', r.skip) : '') +
+      (r.missing.length ? `<p class="hint" style="margin:8px 0 0">Asked for, you marked None: <b>${r.missing.map(([k, v]) => `${esc(k)} (${v})`).join(', ')}</b></p>` : '');
+  }
+  async function renderPlan() {
+    const P = JT_Plan, key = P.weekKey();
+    const start = P.weekStart(), end = new Date(start.getTime() + 6 * 864e5);
+    const day = d => d.toLocaleDateString(lang() === 'ru' ? 'ru-RU' : 'en-GB', { day: 'numeric', month: 'short' });
+    $('#planWeek').textContent = `${day(start)} – ${day(end)}`;
+    const live = ovApps();
+    const { last, items } = P.autoPlan(live, profile, null, lang());
+    $('#planLast').innerHTML = weekStats(last);
+    $('#planNow').innerHTML = weekStats(P.report(live, profile, null, 0));
+    const { w } = await getWeekPlan(key);
+    const box = (id, text, why, done, attr) => `<label class="pl-task${done ? ' done' : ''}"><input type="checkbox" ${attr}="${esc(id)}" ${done ? 'checked' : ''}><span>${esc(text)}${why ? `<i>${esc(why)}</i>` : ''}</span></label>`;
+    $('#planAuto').innerHTML = items.map(i => box(i.id, i.text, i.why, w.done[i.id], 'data-auto')).join('');
+    $('#planAutoN').textContent = `${items.filter(i => w.done[i.id]).length} / ${items.length}`;
+    const ai = P.parsePlan(w.ai);
+    const tasks = ai.filter(x => x.text);
+    $('#planAi').innerHTML = ai.map((x, i) => x.heading ? `<h3 class="sub3">${esc(x.heading)}</h3>` : box(String(i), x.text, '', w.aiDone[i], 'data-ai')).join('');
+    $('#planAiN').textContent = tasks.length ? `${tasks.filter(x => w.aiDone[ai.indexOf(x)]).length} / ${tasks.length}` : '';
+    $('#planAiText').hidden = !!tasks.length;
+    $('#planAiUse').textContent = tasks.length ? 'Paste a new plan' : 'Use this plan';
+    $$('#planAuto [data-auto]').forEach(cb => cb.onchange = async () => { w.done[cb.dataset.auto] = cb.checked; await saveWeekPlan(key, w); renderPlan(); });
+    $$('#planAi [data-ai]').forEach(cb => cb.onchange = async () => { w.aiDone[cb.dataset.ai] = cb.checked; await saveWeekPlan(key, w); renderPlan(); });
+    $('#planPrompt').onclick = async () => {
+      const text = P.aiPrompt(live, profile, null, lang());
+      try { await navigator.clipboard.writeText(text); $('#planMsg').textContent = 'Copied. Paste it into Claude or ChatGPT, then paste the answer below.'; }
+      catch (e) { $('#planAiText').hidden = false; $('#planAiText').value = text; $('#planAiText').select(); $('#planMsg').textContent = 'The browser blocked the clipboard: the prompt is in the box, copy it with Ctrl+C.'; }
+    };
+    $('#planAiUse').onclick = async () => {
+      if (tasks.length) { $('#planAiText').hidden = false; $('#planAiText').value = w.ai; $('#planAiText').focus(); $('#planAiUse').textContent = 'Use this plan'; $('#planAiUse').onclick = useAi; return; }
+      useAi();
+    };
+    async function useAi() {
+      const text = $('#planAiText').value.trim();
+      if (!P.parsePlan(text).some(x => x.text)) { $('#planMsg').textContent = 'No tasks found: paste a list with one task per line.'; return; }
+      w.ai = text; w.aiDone = {}; await saveWeekPlan(key, w); $('#planMsg').textContent = ''; renderPlan();
+    }
+    $('#planAiClear').onclick = async () => { w.ai = ''; w.aiDone = {}; $('#planAiText').value = ''; await saveWeekPlan(key, w); renderPlan(); };
+  }
+
   // ---------- FOLLOW-UP ----------
   const TYPE_ICON = { email: '✉', phone: '☎', linkedin: 'in', name: '👤' };
   function renderFollowUp(a) {
     const F = globalThis.JT_Follow;
     const box = $('#fuPanel');
     if (!box || !F) return;
-    const contacts = a.contacts || [];
+    const contacts = JT_Extract.cleanContacts(a.contacts || []);
     const fu = a.followUps || [];
     const agency = F.isAgency(a);
-    let channel = box.dataset.channel || (contacts.some(c => c.type === 'email') ? 'email' : contacts.some(c => c.type === 'linkedin') ? 'linkedin' : agency && contacts.some(c => c.type === 'phone') ? 'call' : 'email');
+    // Email by default: it needs no LinkedIn subscription and every company has an address somewhere
+    let channel = box.dataset.channel || 'email';
     const forChannel = ch => contacts.filter(c => ch === 'email' ? c.type === 'email' : ch === 'linkedin' ? c.type === 'linkedin' : ch === 'call' ? c.type === 'phone' : false);
     const options = forChannel(channel);
     const sel = options[+box.dataset.to || 0] || options[0] || contacts.find(c => c.name) || null;
     const msg = F.build(a, channel, sel, profile);
     box.innerHTML = `
       <div class="row-between"><h2>Follow-up</h2><span class="hint" style="margin:0">${agency ? 'Agency' : 'Employer'} · sent: ${fu.length}${fu.length ? `, last on ${fmtDate(fu[fu.length - 1].at)}` : ''}</span></div>
-      <div class="fu-contacts">${contacts.length ? contacts.map((c, i) => `<span class="fu-c" title="${esc(c.source || '')}"><b>${TYPE_ICON[c.type] || '•'}</b> ${esc(c.name && c.type !== 'name' ? c.name + ' · ' : '')}${esc(c.type === 'linkedin' ? 'LinkedIn' : c.value)}<button data-rm="${i}" aria-label="Remove contact">×</button></span>`).join('') : '<p class="empty" style="margin:0">No contacts found in the ad. Add one: the recruiter named in the ad, the agency email or a LinkedIn profile link.</p>'}</div>
+      <div class="fu-contacts">${contacts.length ? contacts.map((c, i) => `<span class="fu-c" title="${esc(c.source || '')}"><b>${TYPE_ICON[c.type] || '•'}</b> ${esc(c.name && c.type !== 'name' ? c.name + ' · ' : '')}${esc(c.type === 'linkedin' ? 'LinkedIn' : c.value)}<button data-rm="${i}" aria-label="Remove contact">×</button></span>`).join('') : `<p class="empty" style="margin:0 0 6px">No contacts found in the ad. Find the recruiter or hiring manager and add them below (paste a LinkedIn profile link or an email):</p><div class="btns">${findLinks(a)}</div>`}</div>
       <div class="fu-add">
         <select id="fuType" aria-label="Contact type"><option value="email">Email</option><option value="linkedin">LinkedIn</option><option value="phone">Phone</option><option value="name">Name only</option></select>
         <input type="text" id="fuVal" placeholder="email, link or phone" aria-label="Contact">
@@ -319,16 +719,17 @@
       ${options.length > 1 ? `<label>To<select id="fuTo">${options.map((c, i) => `<option value="${i}" ${c === sel ? 'selected' : ''}>${esc((c.name ? c.name + ' — ' : '') + (c.type === 'linkedin' ? 'LinkedIn' : c.value))}</option>`).join('')}</select></label>` : ''}
       ${channel === 'email' ? `<label>Subject<input type="text" id="fuSubj" value="${esc(msg.subject)}"></label>` : ''}
       <label>${channel === 'call' ? 'What to say on the phone' : 'Message'}<textarea id="fuBody" rows="${channel === 'linkedin' ? 5 : 11}">${esc(msg.body)}</textarea></label>
-      ${channel === 'linkedin' ? '<p class="hint" style="margin:4px 0 0" id="fuLen"></p>' : ''}
+      ${channel === 'linkedin' ? '<p class="hint" style="margin:4px 0 0" id="fuLen"></p><p class="hint" style="margin:4px 0 0">Without LinkedIn Premium a note with an invitation is limited to a few a month, and messages only go to people you are connected with. Email is usually the easier way.</p>' : ''}
       <div class="btns" style="margin-top:10px">
         ${channel === 'email' ? `<button class="btn primary" id="fuSend">${profile.mailClient === 'outlook' ? 'Open in Outlook' : profile.mailClient === 'mailto' ? 'Open in mail app' : 'Open in Gmail'}</button>` : ''}
         ${channel === 'linkedin' ? `<button class="btn primary" id="fuLi">${sel ? 'Copy and open profile' : 'Copy and find a recruiter'}</button>` : ''}
         ${channel === 'call' && sel ? `<a class="btn primary" href="tel:${esc(sel.value.replace(/\s/g, ''))}">Call ${esc(sel.value)}</a>` : ''}
         <button class="btn" id="fuCopy">Copy text</button>
         <button class="btn" id="fuDone">Mark as sent</button>
+        <label class="fu-when">on<input type="date" id="fuWhen" value="${new Date().toISOString().slice(0, 10)}" max="${new Date().toISOString().slice(0, 10)}"></label>
       </div>
       <p class="msg" id="fuMsg" role="status"></p>
-      ${fu.length ? `<ul class="timeline" style="margin-top:10px">${fu.map(f => `<li style="--c:#1f6fa8">Follow-up · ${esc({ email: 'Email', linkedin: 'LinkedIn', call: 'Call' }[f.channel] || f.channel)}${f.to ? ' · ' + esc(f.to) : ''}<span>${fmtDate(f.at)}</span></li>`).join('')}</ul>` : ''}`;
+      ${fu.length ? `<ul class="timeline" style="margin-top:10px">${fu.map(f => `<li style="--c:#2b45e8">Follow-up · ${esc({ email: 'Email', linkedin: 'LinkedIn', call: 'Call' }[f.channel] || f.channel)}${f.to ? ' · ' + esc(f.to) : ''}<span>${fmtDate(f.at)}</span></li>`).join('')}</ul>` : ''}`;
 
     const saveContacts = async list => { a.contacts = list; await S.updateApp(a.id, { contacts: list }); apps = await S.getApps(); renderFollowUp(a); };
     box.querySelectorAll('[data-rm]').forEach(b => b.onclick = () => saveContacts(contacts.filter((_, i) => i !== +b.dataset.rm)));
@@ -350,10 +751,9 @@
     };
     $('#fuBody').oninput = upd; upd();
     $('#fuCopy').onclick = async () => { await copy(); say('Copied.'); };
-    if ($('#fuSend')) $('#fuSend').onclick = () => {
+    if ($('#fuSend')) $('#fuSend').onclick = async () => {
       const to = sel && sel.type === 'email' ? sel.value : '';
-      const url = (F.links[profile.mailClient] || F.links.gmail)(to, subj(), body());
-      window.open(url, '_blank');
+      if (!await openMail($('#fuSend'), to, subj(), body())) return;
       say(to ? 'Email opened. Check it, press Send, then mark it as sent here.' : 'No address yet: add the recipient in the email. After sending, mark it as sent here.');
     };
     if ($('#fuLi')) $('#fuLi').onclick = async () => {
@@ -362,15 +762,25 @@
       say(sel ? 'Copied. On LinkedIn press Connect → Add a note, or Message, and paste (Ctrl+V).' : 'Copied. Find the company\'s recruiter in the results, add them to this list and send the message.');
     };
     $('#fuDone').onclick = async () => {
-      const list = (a.followUps || []).concat([{ at: new Date().toISOString(), channel, to: sel ? (sel.name || sel.value) : '' }]);
-      const next = new Date(Date.now() + 7 * 864e5).toISOString().slice(0, 10);
-      a.followUps = list;
-      await S.updateApp(a.id, { followUps: list, nextDate: list.length < 2 ? next : (a.nextDate || '') });
-      apps = await S.getApps();
-      if ($('#dNext') && list.length < 2) $('#dNext').value = next;
-      renderFollowUp(a);
+      const day = $('#fuWhen') && $('#fuWhen').value;
+      const list = await markFollowUp(a, { channel, to: sel ? (sel.name || sel.value) : '', at: day && day !== new Date().toISOString().slice(0, 10) ? new Date(day + 'T12:00:00').toISOString() : undefined });
+      if ($('#dNext') && list.length < 2) $('#dNext').value = a.nextDate;
+      renderFollowUp(a); renderFuBar(a);
       $('#fuMsg').textContent = list.length < 2 ? 'Marked. You\'ll be reminded about a second follow-up in a week.' : 'Marked. If there is still no reply, set the status to No response.';
     };
+  }
+
+  // Top of an application: how many follow-ups went out, and one click to record or write the next
+  function renderFuBar(a) {
+    const bar = $('#fuBar');
+    if (!bar) return;
+    const fu = a.followUps || [];
+    const last = fu[fu.length - 1];
+    bar.innerHTML = `<span><b>Follow-ups sent: ${fu.length}</b>${last ? ` · <span>last on ${fmtDate(last.at)}${last.to ? ' to ' + esc(last.to) : ''}</span>` : ''}</span>
+      <span class="btns"><button class="btn small primary" id="fuBarMail">Email</button><button class="btn small" id="fuBarSent">Mark as sent today</button><button class="btn small" id="fuBarGo">Message and contacts ↓</button></span>`;
+    $('#fuBarMail').onclick = () => openEmail(a, $('#fuBarMail'));
+    $('#fuBarSent').onclick = async () => { await markFollowUp(a, { channel: 'email', to: emailOf(a) }); if ($('#dNext') && a.followUps.length < 2) $('#dNext').value = a.nextDate; renderFuBar(a); renderFollowUp(a); };
+    $('#fuBarGo').onclick = () => $('#fuPanel').scrollIntoView({ block: 'start', behavior: 'smooth' });
   }
 
   function detailsHtml(a) {
@@ -391,10 +801,12 @@
     d.innerHTML = `
       <div class="dr-head">${a.ticket ? `<span class="ticket">${esc(a.ticket)}</span>` : ''}<h2>${isNew ? 'New application' : esc(a.title || 'Untitled')}</h2><button class="x" aria-label="Close">×</button></div>
       <div class="dr-body">
+        ${!isNew ? '<div class="fu-bar" id="fuBar"></div>' : ''}
         <div class="panel"><h2>Fit against your skills</h2><div id="anBox">${analysisHtml(a)}</div></div>
         <div class="panel" id="plPanel"${trackOf(a) === 'intern' ? '' : ' hidden'}>${placementPanelHtml(a)}</div>
         <div class="panel" id="atsPanel" hidden></div>
         ${!isNew && trackOf(a) === 'intern' && S.everReached(a, A.OFFER) ? `<div class="panel" id="ckPanel">${checklistHtml(a)}</div>` : ''}
+        ${!isNew ? '<div class="panel" id="cvPanel"></div>' : ''}
         ${!isNew ? '<div class="panel" id="fuPanel"></div>' : ''}
         <div class="panel"><h2>Job</h2>
           <div class="form-grid">
@@ -414,12 +826,13 @@
           </div>
           ${a.url ? `<p style="margin:10px 0 0"><a href="${esc(a.url)}" target="_blank" rel="noopener">Open job ad</a></p>` : ''}
         </div>
+        ${applyPanelHtml(a)}
         <div class="panel"><h2>Benefits</h2><div id="benBox">${benefitsHtml(a)}</div></div>
         <div class="panel"><h2>Key details</h2><div id="detBox">${detailsHtml(a)}</div></div>
         <div class="panel"><div class="row-between"><h2>Job description</h2><button class="btn small" id="dReanalyze">Re-analyse</button></div>
           <textarea id="dDesc" rows="8" placeholder="Paste the job ad here if it was not captured automatically">${esc(a.description)}</textarea>
         </div>
-        ${!isNew ? `<div class="panel"><h2>History</h2><ul class="timeline">${(a.history || []).map(h => `<li style="--c:${A.statusColor(h.status)}">${esc(A.statusLabel(h.status))}<span>${fmtDate(h.at)}</span></li>`).join('')}</ul></div>` : ''}
+        ${!isNew ? `<div class="panel"><h2>History</h2><ul class="timeline">${(a.history || []).map(h => `<li style="--c:${h.status ? A.statusColor(h.status) : '#9aa1bd'}${h.undone ? ';opacity:.45;text-decoration:line-through' : ''}">${esc(h.status ? A.statusLabel(h.status) : EV_LABEL[h.type] || h.type)}<span>${fmtDate(h.at)}${h.by && h.by !== 'me' ? ' · ' + esc(BY_LABEL[h.by] || h.by) : ''}</span>${h.id && !h.undone ? ` <button class="btn small" data-undo-ev="${esc(h.id)}" style="margin-left:6px">Undo</button>` : ''}</li>`).join('')}</ul></div>` : ''}
       </div>
       <div class="dr-foot">
         <div class="btns">${!isNew ? '<button class="btn danger" id="dDelete">Delete</button>' : ''}${!isNew && S.everReached(a, A.OFFER) ? '<button class="btn" id="dOffer">Compare offers</button>' : ''}</div>
@@ -434,13 +847,19 @@
       $('#ckPanel').innerHTML = checklistHtml(a); bindChecklist();
     });
     if ($('#ckPanel')) bindChecklist();
-    if (!isNew) renderFollowUp(a);
+    if (!isNew) { renderFollowUp(a); renderCvPrompt(a); renderFuBar(a); }
     if (opts.focusFollowUp && $('#fuPanel')) { $('#fuPanel').scrollIntoView({ block: 'start' }); $('#fuBody') && $('#fuBody').focus(); }
     else $('#dTitle').focus();
 
     $$('#dWt .chip').forEach(ch => ch.onclick = () => ch.setAttribute('aria-pressed', ch.getAttribute('aria-pressed') !== 'true'));
+    const showOutcome = () => { const st = $('#dStatus').value; $('#dOutcome').hidden = st !== 'rejected'; };
+    $('#dStatus').addEventListener('change', showOutcome); showOutcome();
     const close = () => { d.hidden = true; $('#scrim').hidden = true; current = null; if (location.hash.startsWith('#app=')) history.replaceState(null, '', '#apps'); };
     d.querySelector('.x').onclick = close; $('#dCancel').onclick = close; $('#scrim').onclick = close;
+    d.querySelectorAll('[data-undo-ev]').forEach(b => b.onclick = async () => {
+      const upd = await S.undoEvent(a.id, b.dataset.undoEv);
+      if (upd) { undoToast('Undone'); openDrawer(upd, opts); }
+    });
     d.onkeydown = e => { if (e.key === 'Escape') close(); };
 
     const collect = () => {
@@ -454,6 +873,7 @@
         nextDate: $('#dNext').value, url: $('#dUrl').value.trim(),
         workTypes: $$('#dWt .chip[aria-pressed=true]').map(c => c.dataset.v),
         notes: $('#dNotes').value, description: $('#dDesc').value,
+        ...collectApply(a, $('#dStatus').value),
       };
     };
 
@@ -479,7 +899,7 @@
       const trackChanged = !app || f.track !== app.track;
       if ((f.description || f.title) && (descChanged || !a.chance || trackChanged)) {
         const an = A.analyze({ title: f.title, description: f.description, location: f.location, workTypes: f.workTypes, category: f.category, track: f.track, salaryText: f.salaryText }, profile);
-        extra = { chance: an.chance, tools: an.chance.tools, details: an.details, benefits: an.benefits, placement: an.placement };
+        extra = { chance: an.chance, tools: an.chance.tools, details: an.details, benefits: an.benefits, placement: an.placement, reqs: I.requirements(f.description) };
         if (!f.notes.trim() && an.notes) extra.notes = an.notes;
       } else if (a.chance) extra = { chance: a.chance, tools: a.tools, details: a.details, benefits: a.benefits || [], placement: a.placement || null };
       if (isNew) {
@@ -498,6 +918,52 @@
     };
     if ($('#dOffer')) $('#dOffer').onclick = () => { close(); location.hash = '#offers'; };
 
+  }
+
+  // ---------- How you applied and how it ended (JT_Insights) ----------
+  const numOrNull = v => (v === '' || v == null || isNaN(+v) ? null : +v);
+  function applyPanelHtml(a) {
+    const ap = a.apply || {}, po = a.posting || {}, oc = a.outcome || {};
+    const sel = (id, list, cur) => `<select id="${id}">${list.map(x => `<option value="${x.id}" ${x.id === cur ? 'selected' : ''}>${esc(x.label)}</option>`).join('')}</select>`;
+    const reqs = a.reqs || I.requirements(a.description) || [];
+    const guess = I.outcomeType({ ...a, status: 'rejected', outcome: null }, S.everReached(a, A.INTERVIEW));
+    const dr = I.daysToRejection(a);
+    return `<div class="panel"><h2>How you applied</h2>
+      <p class="hint">Fill these in for every application: after 20–30 of them the overview shows which way of applying gets replies.</p>
+      <div class="form-grid">
+        <label>Method${sel('dMethod', I.METHODS, ap.method || 'unknown')}</label>
+        <label>Cover letter${sel('dCover', I.COVERS, ap.cover || 'unknown')}</label>
+        <label class="full">CV sent<input type="text" id="dCv" value="${esc(ap.cv || '')}" placeholder="File name or version, e.g. CV IT Support v2"></label>
+        <label>CV tailored to this ad<select id="dCvT"><option value="" ${ap.cvTailored == null ? 'selected' : ''}>Not recorded</option><option value="yes" ${ap.cvTailored === true ? 'selected' : ''}>Yes</option><option value="no" ${ap.cvTailored === false ? 'selected' : ''}>No, the usual CV</option></select></label>
+        <label>Ad age when you applied, days<input type="number" min="0" id="dPosted" value="${po.daysAgo == null ? '' : po.daysAgo}"></label>
+        <label>Applicants before you<input type="number" min="0" id="dApplicants" value="${po.applicants == null ? '' : po.applicants}" placeholder="LinkedIn shows it"></label>
+        <label class="full">Screening questions they asked<input type="text" id="dScreen" value="${esc(ap.screening || '')}" placeholder="e.g. years of experience, right to work, salary, notice"></label>
+      </div>
+      ${reqs.length ? `<p class="hint" style="margin:10px 0 0">The ad demands: <b>${reqs.map(id => esc((I.REQS.find(r => r.id === id) || {}).label || id)).join(' · ')}</b></p>` : ''}
+      <div id="dOutcome" hidden style="margin-top:12px">
+        <h2>Why it was a no</h2>
+        <div class="form-grid">
+          <label>When<select id="dOcType"><option value="">${esc(guess ? 'Guess: ' + I.label(I.OUTCOMES, guess) : 'Not sure')}</option>${I.OUTCOMES.map(x => `<option value="${x.id}" ${x.id === oc.type && !oc.guess ? 'selected' : ''}>${esc(x.label)}</option>`).join('')}</select></label>
+          <label>Reason they gave${sel('dOcReason', I.REASONS, oc.reason || '')}</label>
+          <label class="full">What they wrote (paste the key line)<textarea id="dOcText" rows="3" placeholder="'…we have decided to progress with candidates whose experience more closely matches…'">${esc(oc.text || '')}</textarea></label>
+        </div>
+        ${dr != null ? `<p class="hint" style="margin:6px 0 0">The reply came ${dr} day${dr === 1 ? '' : 's'} after you applied${dr <= 3 ? ': too fast for a person to have read it closely, so it was a CV screen or an automatic filter.' : '.'}</p>` : ''}
+      </div>
+    </div>`;
+  }
+  function collectApply(a, status) {
+    if (!$('#dMethod')) return {};
+    const out = {
+      apply: { ...(a.apply || {}), method: $('#dMethod').value, cover: $('#dCover').value, cv: $('#dCv').value.trim(), cvTailored: { yes: true, no: false }[$('#dCvT').value], screening: $('#dScreen').value.trim() },
+      posting: { ...(a.posting || {}), daysAgo: numOrNull($('#dPosted').value), applicants: numOrNull($('#dApplicants').value) },
+    };
+    if (out.posting.daysAgo == null && out.posting.applicants == null && !a.posting) out.posting = null;
+    if (status === 'rejected') {
+      const type = $('#dOcType').value, reason = $('#dOcReason').value, text = $('#dOcText').value.trim();
+      out.outcome = { ...(a.outcome || {}), type: type || '', reason, text, at: (a.outcome && a.outcome.at) || I.rejectedAt(a) || new Date().toISOString() };
+      if (!type) delete out.outcome.type;
+    }
+    return out;
   }
 
   // ---------- OFFERS ----------
@@ -636,15 +1102,35 @@
   // ---------- SKILLS AND SETTINGS ----------
   function renderSettings() {
     $('#pDays').value = profile.daysPerWeek; $('#pHours').value = profile.hoursPerWeek;
-    $('#pLicence').checked = !!profile.hasDrivingLicence; $('#pLangs').value = (profile.languages || []).join(', ');
+    $('#pExp').value = profile.experienceYears == null ? 1 : profile.experienceYears;
+    $('#pComm').value = profile.commercialYears == null ? '' : profile.commercialYears;
+    $('#pDaily').value = profile.dailyLimit || 5;
+    $('#pIntern').checked = !!profile.showInternships;
+    $('#pFacts').value = profile.factBank || '';
+    $('#pLicence').checked = !!profile.hasDrivingLicence; $('#pRtw').checked = !!profile.timeLimitedRtw; $('#pLangs').value = (profile.languages || []).join(', ');
     $('#pAuto').checked = profile.autoDetect !== false;
+    $('#pStale').value = profile.autoNoResponseDays == null ? 30 : profile.autoNoResponseDays;
+    $('#pCover').innerHTML = I.COVERS.filter(c => c.id !== 'unknown').map(c => `<option value="${c.id}" ${c.id === ((profile.applyDefaults && profile.applyDefaults.cover) || 'none') ? 'selected' : ''}>${esc(c.label)}</option>`).join('');
     $('#pPreview').checked = profile.showPreview !== false;
     $('#pSched').checked = !!profile.penalizeSchedule;
     $('#pList').checked = profile.listScan !== false;
     $('#pSignName').value = profile.signName || ''; $('#pSignPhone').value = profile.signPhone || '';
     $('#pSignLi').value = profile.signLinkedIn || ''; $('#pMail').value = profile.mailClient || 'gmail';
+    $('#pGmail').value = (profile.gmailAccounts || []).join(', ');
+    renderGmailCheck();
     $('#pPitch').value = profile.pitch || ''; $('#pHighlights').value = profile.highlights || '';
     $('#pAreas').value = (profile.areas || []).join(', ');
+    $('#pHome').value = profile.home || ''; $('#pHome').placeholder = (A.homeOf(profile) || {}).name || "Bishop's Stortford";
+    $('#pCommute').value = profile.maxCommuteKm || 50;
+    const wd = profile.workDays || [];
+    $('#pWorkDays').innerHTML = JT_Plan.DAYS.en.map((d, i) => `<button type="button" class="chip" data-wd="${i}" aria-pressed="${wd.includes(i)}">${d.slice(0, 3)}</button>`).join('');
+    $$('#pWorkDays .chip').forEach(ch => ch.onclick = async () => {
+      ch.setAttribute('aria-pressed', ch.getAttribute('aria-pressed') !== 'true');
+      profile.workDays = $$('#pWorkDays .chip[aria-pressed=true]').map(x => +x.dataset.wd);
+      // The day count follows the ticked days, so the score and the plan agree
+      if (profile.workDays.length) { profile.daysPerWeek = profile.workDays.length; $('#pDays').value = profile.daysPerWeek; }
+      await S.saveProfile(profile);
+    });
     const targets = profile.targetCategories || [];
     $('#pTargets').innerHTML = A.CATEGORY_NAMES.filter(c => c !== 'Other').map(c => `<button type="button" class="chip" data-target="${esc(c)}" aria-pressed="${targets.includes(c)}">${esc(c)}</button>`).join('');
     $$('#pTargets .chip').forEach(ch => ch.onclick = async () => {
@@ -674,21 +1160,56 @@
       await S.saveProfile(profile);
     });
   }
+  // Each address with a button that opens its inbox the way a follow-up would: if Gmail shows another
+  // account or asks to sign in, that account is not signed in to this Chrome profile
+  function renderGmailCheck() {
+    const list = profile.gmailAccounts || [];
+    $('#pGmailCheck').innerHTML = !list.length ? '' : `<div class="gm-check">${list.map(x => `<span class="fu-c">${esc(x)} <a class="btn small" href="${esc(JT_Follow.links.gmailInbox(x))}" target="_blank" rel="noopener">Check in Gmail</a> <a class="btn small" href="${esc(JT_Follow.links.gmailChooser(x))}" target="_blank" rel="noopener">Sign in to this account</a></span>`).join('')}</div>
+      <p class="hint" style="margin:6px 0 0">Gmail can only switch to accounts signed in to this Chrome window. If <b>Check in Gmail</b> opens a different account or asks you to sign in: in Gmail, click your photo at the top right → <b>Add another account</b>. An account that lives in a different Chrome profile (another window with a different picture) cannot be reached from here.</p>`;
+  }
+  $('#importSettings').onchange = async e => {
+    const f = e.target.files[0]; if (!f) return;
+    try {
+      const r = JT_Templates.readSettings(JSON.parse(await f.text()));
+      Object.assign(profile, r.profile);
+      await S.saveProfile(profile);
+      if (Object.keys(r.templates).length) await S.set({ templates: { ...(await getTemplates()), ...r.templates } });
+      renderSettings();
+      $('#importMsg').textContent = `Imported: ${Object.keys(r.profile).length} settings, ${Object.keys(r.templates).length} templates.` + (r.skipped.length ? ` Skipped: ${r.skipped.join(', ')}.` : '') + ' Check the fields below, then press Recalculate fit for all applications.';
+      // A new language reloads the page; the message is lost then, which is fine
+    } catch (err) { $('#importMsg').textContent = "This file can't be used: " + err.message + '.'; }
+    e.target.value = '';
+  };
   const saveProfileFields = async () => {
     profile.daysPerWeek = +$('#pDays').value || 5; profile.hoursPerWeek = +$('#pHours').value || 37.5;
+    const yrs = parseFloat($('#pExp').value); profile.experienceYears = isNaN(yrs) ? 1 : yrs;
+    const com = parseFloat($('#pComm').value); profile.commercialYears = isNaN(com) ? null : com;
+    profile.dailyLimit = Math.max(1, Math.min(50, parseInt($('#pDaily').value, 10) || 5));
+    const internChanged = profile.showInternships !== $('#pIntern').checked;
+    profile.showInternships = $('#pIntern').checked;
+    profile.factBank = $('#pFacts').value.trim();
     profile.hasDrivingLicence = $('#pLicence').checked;
+    profile.timeLimitedRtw = $('#pRtw').checked;
     profile.languages = $('#pLangs').value.split(',').map(x => x.trim()).filter(Boolean);
     profile.autoDetect = $('#pAuto').checked;
+    profile.autoNoResponseDays = Math.max(0, Math.min(180, parseInt($('#pStale').value, 10) || 0));
+    profile.applyDefaults = { ...(profile.applyDefaults || {}), cover: $('#pCover').value };
     profile.showPreview = $('#pPreview').checked;
     profile.penalizeSchedule = $('#pSched').checked;
     profile.listScan = $('#pList').checked;
     profile.signName = $('#pSignName').value.trim(); profile.signPhone = $('#pSignPhone').value.trim();
     profile.signLinkedIn = $('#pSignLi').value.trim(); profile.mailClient = $('#pMail').value;
+    profile.gmailAccounts = [...new Set($('#pGmail').value.split(/[,;\s]+/).map(x => x.trim().toLowerCase()).filter(x => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(x)))];
+    renderGmailCheck();
     profile.pitch = $('#pPitch').value.trim(); profile.highlights = $('#pHighlights').value.trim();
     profile.areas = $('#pAreas').value.split(',').map(x => x.trim()).filter(Boolean);
+    profile.home = $('#pHome').value.trim(); profile.maxCommuteKm = +$('#pCommute').value || 50;
     await S.saveProfile(profile);
+    // Re-render only after every field is read: renderAll redraws this form from the profile,
+    // and doing it earlier put the old values back into the boxes still to be read
+    if (internChanged) { applyInternVisibility(); renderAll(); }
   };
-  ['#pDays', '#pHours', '#pLicence', '#pLangs', '#pAuto', '#pPreview', '#pSched', '#pList', '#pAreas', '#pSignName', '#pSignPhone', '#pSignLi', '#pMail', '#pPitch', '#pHighlights'].forEach(id => $(id).addEventListener('change', saveProfileFields));
+  ['#pExp', '#pComm', '#pDaily', '#pIntern', '#pFacts', '#pDays', '#pHours', '#pLicence', '#pRtw', '#pLangs', '#pAuto', '#pPreview', '#pSched', '#pList', '#pAreas', '#pHome', '#pCommute', '#pSignName', '#pSignPhone', '#pSignLi', '#pMail', '#pGmail', '#pPitch', '#pHighlights'].forEach(id => $(id).addEventListener('change', saveProfileFields));
   $('#resetSkills').onclick = async () => {
     if (!confirm(`Clear all ${skTrack === 'intern' ? 'internship' : 'job'} skill levels?`)) return;
     if (skTrack === 'intern') profile.intern.skills = {}; else profile.skills = { ...A.DEFAULT_SKILLS };
@@ -701,7 +1222,7 @@
     list.forEach(a => {
       if (!a.description && !a.title) return;
       if (onlyTrack && trackOf(a) !== onlyTrack) return;
-      const an = A.analyze({ title: a.title, description: a.description || '', location: a.location, workTypes: a.workTypes, category: a.category, track: a.track, salaryText: a.salaryText }, profile);
+      const an = A.analyze({ title: a.title, company: a.company, description: a.description || '', location: a.location, workTypes: a.workTypes, category: a.category, track: a.track, salaryText: a.salaryText }, profile);
       a.chance = an.chance; a.tools = an.chance.tools; a.track = an.track; a.placement = an.placement;
       if (a.description) {
         a.details = an.details;
@@ -740,7 +1261,7 @@
     $('#plList').innerHTML = !list.length
       ? '<p class="empty">No internships yet. Open an internship ad and the extension recognises it, checks it against your placement rules and saves it when you press Apply. In search results, tick "Internships only".</p>'
       : `<p class="hint" style="margin:0 0 8px">${list.length} application${list.length === 1 ? '' : 's'} · fit your rules: ${list.filter(a => a.placement && a.placement.verdict === 'ok').length} · offers: ${offers}</p>` +
-        list.slice(0, 12).map(a => `<div class="att"><div class="what"><b>${esc(a.title || 'Untitled')}${a.company ? ' — ' + esc(a.company) : ''}</b><span>${esc(A.statusLabel(a.status))} · ${a.chance ? a.chance.score + '%' : '—'}${a.placement ? ' · ' + esc(PL_HEAD[a.placement.verdict]) : ''}</span></div><div class="btns">${plBadge(a.placement)}<button class="btn small" data-open="${a.id}">Open</button></div></div>`).join('');
+        list.slice(0, 12).map(a => `<div class="att"><div class="what"><b>${esc(a.title || 'Untitled')}${a.company ? ' — ' + esc(a.company) : ''}</b><span>${esc(A.statusLabel(a.status))} · ${a.chance ? esc(A.display(a.chance).text + (a.chance.verdict ? ' ' + A.VERDICTS[a.chance.verdict].label : '')) : '—'}${a.placement ? ' · ' + esc(PL_HEAD[a.placement.verdict]) : ''}</span></div><div class="btns">${plBadge(a.placement)}<button class="btn small" data-open="${a.id}">Open</button></div></div>`).join('');
     $$('#plList [data-open]').forEach(b => b.onclick = () => openDrawer(apps.find(a => a.id === b.dataset.open)));
 
     const F = { plStart: 'start', plEnd: 'end', plWeeks: 'minWeeks', plMinH: 'minHours', plMaxH: 'maxHours', plDays: 'daysPerWeek' };
@@ -889,6 +1410,17 @@
     gsMsg(r.ok ? r.msg : r.error, r.ok);
   };
   chrome.storage.onChanged.addListener(ch => { if (ch.syncState) renderSyncState(); });
+  // Phone app: a link with the sheet address and token after #, so it never reaches a server
+  S.get('phoneUrl').then(({ phoneUrl }) => { $('#phoneUrl').value = phoneUrl || 'https://jobs.oleh-poratui.dev/'; });
+  $('#phoneUrl').addEventListener('change', () => S.set({ phoneUrl: $('#phoneUrl').value.trim() }));
+  $('#phoneCopy').onclick = async () => {
+    const cfg = readCfg(), base = $('#phoneUrl').value.trim();
+    if (!cfg.url || !cfg.token) { $('#phoneMsg').textContent = 'Connect the Google Sheet above first.'; return; }
+    if (!/^https:\/\//.test(base)) { $('#phoneMsg').textContent = 'Enter the phone app address (https://…).'; return; }
+    const code = btoa(unescape(encodeURIComponent(JSON.stringify({ u: cfg.url, t: cfg.token })))).replace(/\+/g, '-').replace(/\//g, '_');
+    const link = base.replace(/#.*$/, '').replace(/\/?$/, '/') + '#connect=' + code;
+    try { await navigator.clipboard.writeText(link); $('#phoneMsg').textContent = 'Copied. Open it on your phone.'; } catch (e) { $('#phoneMsg').textContent = link; }
+  };
   renderSheetCfg();
   (async () => { const c = await JT_Sync_cfg(); if (c.url && c.token && c.auto !== false) chrome.runtime.sendMessage({ type: 'syncNow' }); })();
 
@@ -899,6 +1431,73 @@
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
   const stamp = () => new Date().toISOString().slice(0, 10);
+  // ---------- RE-CHECK ----------
+  // Repairs titles, cleans descriptions, re-scores, marks duplicates and fixes clashing tickets.
+  // A backup is downloaded first, since descriptions are rewritten.
+  const recheckMsg = t => { $('#recheckMsg').innerHTML = t; };
+  async function downloadBackup(suffix) {
+    const all = await S.get(['apps', 'profile', 'counter', 'offerWeights']);
+    const blob = new Blob([JSON.stringify({ version: chrome.runtime.getManifest().version, exportedAt: new Date().toISOString(), ...all }, null, 2)], { type: 'application/json' });
+    const u = URL.createObjectURL(blob), link = document.createElement('a');
+    link.href = u; link.download = `job-tracker-${new Date().toISOString().slice(0, 10)}${suffix || ''}.json`; link.click();
+    setTimeout(() => URL.revokeObjectURL(u), 2000);
+  }
+  function renderDupList(list) {
+    const dups = list.filter(a => a.dupOf);
+    $('#mergeDups').hidden = !dups.length;
+    $('#dupList').innerHTML = dups.length ? `<ul class="details">${dups.map(a => `<li><b>${esc(a.ticket)}</b> ${esc(a.title || 'Untitled')}${a.company ? ' — ' + esc(a.company) : ''} → same job as <b>${esc(a.dupOf)}</b></li>`).join('')}</ul>` : '';
+  }
+  $('#recheckAll').onclick = async () => {
+    if (!globalThis.JT_Recheck) return;
+    $('#recheckAll').disabled = true;
+    try {
+      await downloadBackup('-before-recheck');
+      const list = await S.getApps();
+      const { counter } = await S.get('counter');
+      const rep = JT_Recheck.recheckAll(list, profile, counter);
+      list.forEach(a => S.touch(a));
+      await S.saveApps(list);
+      await S.set({ counter: rep.counter });
+      apps = await S.getApps();
+      const v = rep.verdicts, L = k => A.VERDICTS[k] ? A.VERDICTS[k].label : k;
+      recheckMsg(`<b>${esc(rep.summary)}</b><br>${Object.keys(v).map(k => `${esc(L(k))}: ${v[k]}`).join(' · ')}` +
+        (rep.renumbered.length ? `<br>New ticket numbers: ${rep.renumbered.map(r => esc(r.from + ' → ' + r.to)).join(', ')}` : '') +
+        (rep.incomplete.length ? `<br>Incomplete (open the job page and save again, or paste the description): ${rep.incomplete.map(esc).join(', ')}` : ''));
+      renderDupList(apps);
+      renderAll();
+    } finally { $('#recheckAll').disabled = false; }
+  };
+  $('#mergeDups').onclick = async () => {
+    const list = await S.getApps();
+    const n = list.filter(a => a.dupOf).length;
+    if (!n || !confirm(`Merge ${n} duplicate record${n === 1 ? '' : 's'} into the job they repeat? Notes, contacts, follow-ups and status history are kept.`)) return;
+    const { apps: kept, merged } = JT_Recheck.mergeDuplicates(list);
+    kept.forEach(a => { delete a.dupOf; S.touch(a); });
+    // Merged records are deleted from the sheet on the next sync
+    const { pendingDeletes = [] } = await S.get('pendingDeletes');
+    await S.set({ pendingDeletes: pendingDeletes.concat(merged.map(m => m.id).filter(id => (list.find(a => a.id === id) || {}).syncedAt)) });
+    await S.saveApps(kept);
+    apps = await S.getApps();
+    recheckMsg(`Merged: ${merged.map(m => esc(m.ticket + ' → ' + m.into)).join(', ')}`);
+    renderDupList(apps); renderAll();
+  };
+
+  // ---------- WRONG VERDICTS ----------
+  async function renderFeedback() {
+    const { verdictFeedback = [] } = await S.get('verdictFeedback');
+    $('#fbMsg').textContent = verdictFeedback.length ? `${verdictFeedback.length} reported` : 'None reported yet. Use "Wrong verdict?" in the panel on a job page.';
+    $('#fbExport').disabled = $('#fbClear').disabled = !verdictFeedback.length;
+  }
+  $('#fbExport').onclick = async () => {
+    const { verdictFeedback = [] } = await S.get('verdictFeedback');
+    const blob = new Blob([JSON.stringify({ version: chrome.runtime.getManifest().version, exportedAt: new Date().toISOString(), verdictFeedback }, null, 2)], { type: 'application/json' });
+    const u = URL.createObjectURL(blob), a = document.createElement('a');
+    a.href = u; a.download = `job-tracker-wrong-verdicts-${new Date().toISOString().slice(0, 10)}.json`; a.click();
+    setTimeout(() => URL.revokeObjectURL(u), 2000);
+  };
+  $('#fbClear').onclick = async () => { if (confirm('Clear the list of wrong verdicts?')) { await S.set({ verdictFeedback: [] }); renderFeedback(); } };
+  renderFeedback();
+
   $('#exportJson').onclick = async () => {
     const all = await S.get(['apps', 'profile', 'counter', 'offerWeights']);
     download(`job-tracker-${stamp()}.json`, JSON.stringify({ version: 1, exportedAt: new Date().toISOString(), ...all }, null, 2), 'application/json');
@@ -907,7 +1506,7 @@
     const cols = [['Ticket', a => a.ticket], ['Job title', a => a.title], ['Company', a => a.company], ['Location', a => a.location],
       ['Role type', a => a.category], ['Work type', a => (a.workTypes || []).join(', ')], ['Salary', a => (a.salary && a.salary.text) || a.salaryText],
       ['Source', a => a.platform], ['Applied on', a => fmtDate(a.appliedAt)], ['Status', a => A.statusLabel(a.status)],
-      ['Fit %', a => a.chance ? a.chance.score : ''], ['Tools', a => (a.tools || []).join(', ')],
+      ['Fit %', a => a.chance && a.chance.verdict !== 'incomplete' ? a.chance.score : ''], ['Verdict', a => a.chance && a.chance.verdict ? A.VERDICTS[a.chance.verdict].label : ''], ['Tools', a => (a.tools || []).join(', ')],
       ['Missing', a => a.chance ? a.chance.missing.join(', ') : ''], ['Benefits', a => (a.benefits || []).join(' • ')], ['Notes', a => a.notes], ['Link', a => a.url]];
     const cellv = v => `"${String(v == null ? '' : v).replace(/"/g, '""')}"`;
     const csv = '\ufeff' + [cols.map(c => cellv(c[0])).join(',')].concat(apps.map(a => cols.map(c => cellv(c[1](a))).join(','))).join('\r\n');
@@ -923,10 +1522,14 @@
       const incoming = data.apps.filter(a => a && a.id && !ids.has(a.id));
       if (data.profile) JT_Legacy.migrateProfile(data.profile); // backups from versions before 2.0
       incoming.forEach(a => JT_Legacy.migrateApp(a, A, data.profile || profile));
-      const merged = cur.concat(incoming);
-      await S.set({ apps: merged, counter: Math.max(data.counter || 0, (await S.get('counter')).counter || 0) });
-      if (data.profile) await S.saveProfile(data.profile);
-      $('#dataMsg').textContent = `Restored: ${merged.length - cur.length} applications added.`;
+      // Older backups (schema 1) are brought up to date together with what is already here,
+      // so a link saved in both becomes one record; a copy of the current data is kept first
+      const st = await S.get(['counter', 'pendingDeletes', 'backups']);
+      await S.set({ backups: [{ at: new Date().toISOString(), reason: 'before restore', apps: cur, profile, counter: st.counter }, ...(st.backups || [])].slice(0, 3) });
+      const r = JT_Migrate.migrateV2({ apps: cur.concat(incoming), profile: data.profile || profile, counter: Math.max(data.counter || 0, st.counter || 0), pendingDeletes: st.pendingDeletes });
+      await S.set({ apps: r.apps, counter: r.counter, pendingDeletes: r.pendingDeletes, schema: r.schema });
+      if (data.profile) await S.saveProfile(r.profile);
+      $('#dataMsg').textContent = `Restored: ${r.apps.length - cur.length} applications added · ${r.report.merged.length} duplicates merged.`;
     } catch (err) {
       $('#dataMsg').textContent = 'This file can\'t be used: ' + err.message + '. Choose a JSON file saved with Download backup.';
     }
