@@ -41,7 +41,7 @@ Certificates: CompTIA A+ in progress; Cisco "Introduction to Modern AI".
 Right to work in the UK, no sponsorship needed. Lives in Bishop's Stortford.`;
   const DEFAULT_LOCAL = () => ({
     targets: { B: 7, A: 5, C: 3 }, studyDays: [3, 4], mail: 'auto', from: '',
-    ai: { key: '', model: '' }, facts: DEFAULT_FACTS, llmCache: {}, cvs: {}, learned: {}, learnTasks: {}, learnNotes: {}, outreach: { radius: 30, primary: false, osmAt: '' }, cvLink: '', alertsHidden: {}, briefs: {}, reviews: {}, offers: [],
+    ai: { key: '', model: '' }, facts: DEFAULT_FACTS, llmCache: {}, cvs: {}, learned: {}, learnTasks: {}, learnNotes: {}, outreach: { radius: 15, primary: false, osmAt: '' }, cvLink: '', alertsHidden: {}, briefs: {}, reviews: {}, offers: [],
     snooze: {}, noChannel: {}, inboxDone: [], later: [], employers: null, templates: {}, tplJob: { title: '', company: '', name: '' }, why: '',
   });
   const st = {
@@ -296,7 +296,15 @@ Right to work in the UK, no sponsorship needed. Lives in Bishop's Stortford.`;
     const agency = F.isAgency({ company: job.company, description: job.description });
     const res = { job: { ...job, title: job.title || 'Без названия' }, an, c, market, office, worth, dup, agency, answers: Mk.answers(full, p, an), startedAt: Date.now() };
     scoreFit(res);
+    payOf(res);
     return res;
+  }
+  // Pay for this job: the ad, similar jobs in your sheet, the AI estimate when the ad says nothing, and what to name
+  function payOf(res) {
+    const SL = window.JT_Salary; if (!SL) return;
+    res.pay = SL.estimate({ ...res.job, salary: res.an.salary }, st.rows.map(r => ({ title: r.title, salaryText: r.salary })), profile(), res.ai, res.market);
+    const sal = (res.answers || []).find(x => /salary/i.test(x.q));
+    if (sal && !res.an.salary && res.pay.ask) sal.a = res.pay.ask.text;
   }
   async function analyze(raw) {
     st.busy = true; st.error = ''; st.result = null; st.letter = ''; st.letterWarn = []; render();
@@ -365,14 +373,35 @@ Right to work in the UK, no sponsorship needed. Lives in Bishop's Stortford.`;
     res.chanceP = CH.predict(res.facts, CH.stats(st.rows.map(rowFacts)));
     res.chanceD = CH.describe(res.chanceP);
   }
+  // Market A or B for this job: answers, the letter and the chance follow it
+  function setMarket(res, mk) {
+    res.market = mk;
+    const p = profile(), full = { ...res.job, salary: res.an.salary, workTypes: res.an.workTypes, market: mk };
+    res.worth = mk === 'A' ? Mk.worthLeave(full, p) : null;
+    res.answers = Mk.answers(full, p, res.an);
+    payOf(res);
+  }
   async function aiExtract(res) {
     if (!st.local.ai.key || res.aiBusy || res.ai) return;
     res.aiBusy = true; render();
-    try { res.ai = await LLM.extract(aiCfg(), res.job); if (res.ai.officeDays != null && res.office == null) res.office = res.ai.officeDays; scoreFit(res); }
+    try { res.ai = await LLM.extract(aiCfg(), res.job); if (res.ai.officeDays != null && res.office == null) res.office = res.ai.officeDays; if (res.ai.workType && !res.marketSet) setMarket(res, res.ai.workType === 'part-time' ? 'B' : 'A'); scoreFit(res); payOf(res); }
     catch (e) { res.aiError = String(e.message || e); }
     res.aiBusy = false; if (st.result === res) render();
   }
 
+  // Questions about one job: the ad, your facts and the tracker's analysis go to AI; it answers only from them
+  async function askJob(res, q) {
+    q = String(q || '').trim(); if (!q || res.chatBusy) return;
+    res.chat = (res.chat || []).concat([{ role: 'user', content: q }]); res.chatBusy = true; render();
+    const f = res.fit || {};
+    const analysis = [`Market: ${res.market === 'B' ? 'B, part-time alongside study' : 'A, full-time (only worth it if it is worth a study break)'}${res.worth ? `; worth a study break: ${res.worth.ok ? 'yes' : 'no'}` : ''}.`,
+      f.essential ? `Requirements met: ${f.essOk}/${f.essential.length} essential, ${f.desOk}/${(f.desirable || []).length} desirable. Missing: ${(f.gaps || []).map(g => g.text || g).slice(0, 6).join('; ') || 'none'}.` : '',
+      res.chanceD ? `Chance of an invitation: ${res.chanceD.main} (${res.chanceD.sub}).` : '', `Verdict: ${res.c.verdict}.`].filter(Boolean).join('\n');
+    const sys = 'You help a candidate decide about and prepare for ONE job. Answer in the language of the question, briefly (up to 120 words) and concretely. Use ONLY the JOB AD, the candidate FACTS and the ANALYSIS below; never invent facts about the candidate or the employer; if something is not there, say so.\n\nJOB: ' + (res.job.title || '') + ' at ' + (res.job.company || 'the employer') + '\nJOB AD:\n<<<\n' + String(res.job.description || '').slice(0, 6000) + '\n>>>\nFACTS:\n<<<\n' + factsText() + '\n>>>\nANALYSIS:\n' + analysis;
+    try { const ans = await LLM.chat(aiCfg(), [{ role: 'system', content: sys }].concat(res.chat.slice(-8)), { temperature: 0.3, cacheKey: false, maxTokens: 500 }); res.chat.push({ role: 'assistant', content: String(ans).trim() }); }
+    catch (e) { res.chat.push({ role: 'assistant', content: '⚠ ' + (e.message || e) }); }
+    res.chatBusy = false; if (st.result === res) render();
+  }
   function skillsLine() {
     const sk = profile().skills || {};
     const of = lvl => Object.keys(sk).filter(k => sk[k] === lvl);
@@ -387,7 +416,8 @@ Right to work in the UK, no sponsorship needed. Lives in Bishop's Stortford.`;
       'Use ONLY the facts given in FACTS and SKILLS. Never invent employers, dates, numbers, certificates, tools or achievements. If the ad asks for something not in the facts, do not claim it.',
       'British English, plain concrete sentences, 150–200 words, three or four short paragraphs. No buzzwords (passionate, dynamic, results-driven), no "I am writing to express my interest".',
       'Start with "Dear Hiring Manager," unless the ad names a contact person. End with the last paragraph: do NOT add a sign-off or a name.',
-      why ? 'Use WHY THIS EMPLOYER in the first paragraph, keeping the meaning and wording close to the original.' : 'Where a reason for choosing this employer belongs, write exactly: [One sentence on why this employer].',
+      why ? 'Use WHY THIS EMPLOYER in the first paragraph, keeping the meaning and wording close to the original.' : 'In the first paragraph give one concrete reason for wanting this job, taken from what the JOB AD says about the employer, its users or the role. Never invent facts about the employer.',
+      'The letter must be complete and ready to send: no placeholders, no square brackets, nothing to fill in.',
       'Return only the letter text.',
     ].join('\n');
     const user = [
@@ -399,6 +429,7 @@ Right to work in the UK, no sponsorship needed. Lives in Bishop's Stortford.`;
     ].filter(Boolean).join('\n');
     let text = await groq([{ role: 'system', content: sys }, { role: 'user', content: user }]);
     text = text.replace(/\n+(kind regards|best regards|yours (sincerely|faithfully)|regards)[\s\S]*$/i, '').trim();
+    text = text.split('\n').map(l => l.replace(/\s*\[[^\]\n]{2,80}\]\s*/g, ' ').replace(/ {2,}/g, ' ').trim()).join('\n').replace(/\n{3,}/g, '\n\n').trim();
     const sig = [p.signName, [p.signPhone, p.signLinkedIn].filter(Boolean).join(' · ')].filter(Boolean).join('\n');
     // Tools the letter names that are neither in the facts nor in the skills profile
     const known = new Set([...sk.strong, ...sk.basic, ...A.extractTools(factsText())]);
@@ -559,7 +590,8 @@ Right to work in the UK, no sponsorship needed. Lives in Bishop's Stortford.`;
       <div><h1>Стоит подавать?</h1><p class="lead">Ссылка на вакансию или её текст. Разбор займёт пару секунд.</p></div>
       <div class="paper">
         <textarea id="jobInput" class="input" placeholder="https://www.linkedin.com/jobs/view/… или текст объявления" aria-label="Ссылка или текст вакансии" autocomplete="off">${esc(st.input)}</textarea>
-        <div class="row"><button class="btn" id="paste">Вставить</button><button class="btn go grow" id="go" ${st.busy ? 'disabled' : ''}>${st.busy ? '<span class="spinner"></span> Читаю вакансию' : 'Разобрать'}</button></div>
+        <div class="row"><button class="btn" id="paste">Вставить</button><label class="btn" style="cursor:pointer">PDF / Word<input type="file" id="jobFile" accept=".pdf,.docx,.txt" hidden></label><button class="btn go grow" id="go" ${st.busy ? 'disabled' : ''}>${st.busy ? '<span class="spinner"></span> Читаю вакансию' : 'Разобрать'}</button></div>
+        <p class="tiny muted">Описание вакансии в PDF (role profile, job description) читается по колонкам — так требования не перемешиваются.</p>
         ${!st.cfg ? '<p class="small muted">Ссылки читает твой скрипт в Google Таблице — подключи её в настройках. Текст вакансии разбирается и без неё.</p>' : ''}
       </div>
       ${st.error ? `<div class="note bad">${esc(st.error)}</div>` : ''}
@@ -571,7 +603,7 @@ Right to work in the UK, no sponsorship needed. Lives in Bishop's Stortford.`;
     const blocks = (c.gates && c.gates.blocks) || [], asks = (c.gates && c.gates.asks) || [];
     const officeBad = r.market === 'B' && r.office != null && r.office >= 4;
     const tags = [
-      r.market === 'B' ? '<span class="tag B">Рынок Б · с учёбой</span>' : `<span class="tag A">Рынок А · full-time${r.worth ? (r.worth.ok ? ' · стоит академа' : ' · не цель') : ''}</span>`,
+      `<button class="tag ${r.market}" id="mkFlip" title="Поменять рынок" style="border:0;cursor:pointer">${r.market === 'B' ? 'Рынок Б · с учёбой' : `Рынок А · full-time${r.worth ? (r.worth.ok ? ' · стоит академа' : ' · не цель') : ''}`} ⇄</button>`,
       r.agency ? '<span class="tag warn">агентство</span>' : '',
       r.office != null ? `<span class="tag ${officeBad ? 'bad' : r.office <= 2 ? 'ok' : ''}">${r.office === 0 ? 'удалённо' : `офис ${r.office} ${plural(r.office, 'день', 'дня', 'дней')} в неделю`}</span>` : '',
       r.an.salary && r.an.salary.text ? `<span class="tag">${esc(r.an.salary.text)}</span>` : '',
@@ -585,6 +617,7 @@ Right to work in the UK, no sponsorship needed. Lives in Bishop's Stortford.`;
         <div><h2>${esc(r.job.title)}</h2><p class="small muted">${esc(r.job.company || 'компания не указана')}</p></div>
         <div class="verdict" style="--c:${v[1]}"><div class="score" title="Точный Fit по требованиям вакансии">${esc(r.fit && r.fit.score != null && c.verdict !== 'skip' ? r.fit.score + '%' : d.text)}</div><div><div class="v">${v[0]}</div><p class="small muted">${esc(tr(d.hint || ''))}</p></div></div>
         <div class="tags">${tags}</div>
+        ${r.pay ? `<div class="note small">${r.pay.ad ? `Зарплата в вакансии: <b>${esc(window.JT_Salary.fmt(r.pay.ad))}</b>` : `Зарплата не указана${r.pay.ai ? ` · оценка AI: ${esc(window.JT_Salary.fmt(r.pay.ai))}` : ''}${r.pay.similar ? ` · похожие вакансии: ${esc(window.JT_Salary.money(r.pay.similar.median))} (${r.pay.similar.n})` : ''}`}${r.pay.ask ? `<br>Называть: <b>${esc(r.pay.ask.text)}</b>${r.pay.ask.why ? ` <span class="muted">— ${esc(r.pay.ask.why)}</span>` : ''}` : ''}</div>` : ''}
         ${officeBad ? `<div class="note bad">Для работы с учёбой не подходит: офис ${r.office} ${plural(r.office, 'день', 'дня', 'дней')} в неделю.</div>` : ''}
         ${worthWhy ? `<div class="note small">Full-time без признаков «стоит академа»: ${esc(worthWhy)}.</div>` : ''}
         ${r.agency ? '<p class="small muted">Агентства пока дали 0 скринингов из 28. Если работодатель известен — лучше откликнуться у него напрямую.</p>' : ''}
@@ -592,6 +625,12 @@ Right to work in the UK, no sponsorship needed. Lives in Bishop's Stortford.`;
         ${fitHtml(r)}
         ${(c.tools || []).length ? `<div class="stack"><h3>Навыки из вакансии</h3><div class="tags">${(c.matched || []).map(t => `<span class="tag ok">${esc(t)}</span>`).join('')}${(c.basic || []).map(t => `<span class="tag warn">${esc(t)}</span>`).join('')}${(c.missing || []).map(t => `<span class="tag bad">${esc(t)}</span>`).join('')}</div><p class="tiny muted">зелёный — уверенно, жёлтый — базово, красный — нет</p></div>` : ''}
         ${!st.profile ? '<div class="note small">Профиль навыков ещё не пришёл с компьютера, поэтому навыки могут быть красными. В расширении: Skills &amp; settings → Google Sheet → Sync now.</div>' : ''}
+      </section>
+      <section class="paper tight" id="jobChat"><h2>Спроси про вакансию</h2>
+        ${st.local.ai.key ? `<div class="chatlog">${(r.chat || []).map(m => `<div class="msg ${m.role}">${esc(m.content)}</div>`).join('')}${r.chatBusy ? '<div class="msg assistant"><span class="spinner"></span></div>' : ''}</div>
+          <div class="tags" style="margin:6px 0">${['Стоит ли мне подавать?', 'Чего мне не хватает и как это закрыть?', 'Какие вопросы будут на интервью?', 'Что написать в письме?'].map(q => `<button class="tag" data-jq="${esc(q)}" style="border:0;cursor:pointer">${esc(q)}</button>`).join('')}</div>
+          <div class="row"><input class="input grow" id="jobQ" placeholder="Твой вопрос про эту вакансию" aria-label="Вопрос"><button class="btn go" id="jobAsk">Спросить</button></div>`
+        : '<p class="small muted">Нужен бесплатный ключ AI на этом устройстве: <a href="#setup">Настройки → AI</a>.</p>'}
       </section>
       <div class="row"><button class="btn go grow" id="applied">Я откликнулся</button><button class="btn line" id="later">На потом</button>${r.job.url ? `<a class="btn line" href="${esc(r.job.url)}" target="_blank" rel="noopener">Вакансия</a>` : ''}</div>
       <details class="paper fold" open><summary><h2>Ответы для анкеты</h2></summary>
@@ -682,10 +721,10 @@ Right to work in the UK, no sponsorship needed. Lives in Bishop's Stortford.`;
     await loadScript('lib/vendor/jspdf.umd.min.js'); await loadScript('lib/cvpdf.js');
     return window.JT_CvPdf.build(cv);
   }
-  async function readCvFile(file) {
+  async function readCvFile(file, opts) {
     if (/\.docx$/i.test(file.name)) await loadScript('lib/vendor/mammoth.browser.min.js');
     await import('./lib/cvread.mjs');
-    return window.JT_ReadCV(file);
+    return window.JT_ReadCV(file, opts);
   }
   function viewCv() {
     const c = st.local.cvs || {};
@@ -1122,12 +1161,27 @@ Right to work in the UK, no sponsorship needed. Lives in Bishop's Stortford.`;
     return { to: e.email || '', subject, body };
   }
   const empSearch = e => e.type === 'it' && /MSP|рядом/.test(e.name) ? `https://www.google.com/maps/search/${encodeURIComponent('IT support company near ' + (profile().home || 'Bishop\'s Stortford'))}` : `https://www.google.com/search?q=${encodeURIComponent(`"${e.name.replace(/:.*$/, '')}" ${e.town || ''} IT vacancies OR jobs`)}`;
+  // Overpass straight from the phone; if every public server is busy, your sheet's script asks it from Google's servers
+  async function osmOnce(q) {
+    try { return await OR.fetchOsm(q); }
+    catch (e) {
+      if (!st.cfg) throw e;
+      const r = await api('POST', null, { osmQuery: q });
+      if (r && r.osm && Array.isArray(r.osm.elements)) return r.osm;
+      throw e;
+    }
+  }
   async function importOsm() {
     const o = st.local.outreach, home = homeLL();
-    st.osmBusy = true; render();
+    st.osmBusy = true; st.osmMsg = ''; render();
     try {
-      const d = await OR.fetchOsm(OR.overpassQuery(home[0], home[1], o.radius));
-      const found = OR.fromOsm(d.elements, home, { primary: o.primary });
+      const parts = OR.overpassQueries(home[0], home[1], o.radius), elements = [], failed = [];
+      for (let i = 0; i < parts.length; i++) {
+        st.osmMsg = `Ищу: ${parts[i].label} (${i + 1}/${parts.length})…`; render();
+        try { elements.push(...(await osmOnce(parts[i].q)).elements); } catch (e) { failed.push(parts[i].label); }
+      }
+      if (!elements.length && failed.length) throw new Error('OpenStreetMap сейчас перегружен (все серверы заняты). Попробуй через 10–15 минут или уменьши радиус.');
+      const found = OR.fromOsm(elements, home, { primary: o.primary });
       const list = employers();
       const norm = x => String(x || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').replace(/\b(the|school|college|ltd)\b/g, ' ').replace(/\s+/g, ' ').trim();
       let added = 0;
@@ -1137,9 +1191,9 @@ Right to work in the UK, no sponsorship needed. Lives in Bishop's Stortford.`;
         list.push(f); added++;
       });
       o.osmAt = todayIso(); save();
-      toast(`Найдено ${found.length}, новых ${added}`);
+      toast(`Найдено ${found.length}, новых ${added}` + (failed.length ? ` · не загрузилось: ${failed.join(', ')} — попробуй ещё раз позже` : ''));
     } catch (e) { toast(String(e.message || e)); }
-    st.osmBusy = false; render();
+    st.osmBusy = false; st.osmMsg = ''; render();
   }
   function viewEmployers() {
     const list = employers(), f = st.empFilter, w = weekData(), t = targets(), o = st.local.outreach;
@@ -1156,7 +1210,7 @@ Right to work in the UK, no sponsorship needed. Lives in Bishop's Stortford.`;
       <div><h1>Работодатели рядом</h1><p class="lead">Школы, колледжи, больницы, советы и IT-компании в радиусе ${o.radius} км. Холодных писем на этой неделе: ${w.C} из ${t.C}.</p></div>
       <div id="empMap" style="height:340px;border-radius:var(--r-lg);overflow:hidden;border:1px solid var(--line-2);background:var(--paper-2)" aria-label="Карта работодателей"></div>
       <div class="legend"><span><i style="background:${ECOL.queue}"></i>написать сегодня</span><span><i style="background:${ECOL.todo}"></i>не писал</span><span><i style="background:${ECOL.sent}"></i>написал</span><span><i style="background:${ECOL.replied}"></i>ответили</span><span><i style="background:${ECOL.no}"></i>не подходит</span></div>
-      <div class="paper tight"><div class="row"><select class="input" id="osmRadius" style="width:auto;min-height:40px;padding:6px 34px 6px 12px">${[15, 30, 50].map(r => `<option value="${r}" ${o.radius === r ? 'selected' : ''}>${r} км</option>`).join('')}</select><label class="check small"><input type="checkbox" id="osmPrimary" ${o.primary ? 'checked' : ''}>начальные школы</label></div><button class="btn go block" id="osmLoad" ${st.osmBusy ? 'disabled' : ''}>${st.osmBusy ? 'Загружаю…' : o.osmAt ? 'Обновить из OpenStreetMap' : 'Найти всех работодателей рядом'}</button>
+      <div class="paper tight"><div class="row"><select class="input" id="osmRadius" style="width:auto;min-height:40px;padding:6px 34px 6px 12px">${[15, 30, 50].map(r => `<option value="${r}" ${o.radius === r ? 'selected' : ''}>${r} км</option>`).join('')}</select><label class="check small"><input type="checkbox" id="osmPrimary" ${o.primary ? 'checked' : ''}>начальные школы</label></div><button class="btn go block" id="osmLoad" ${st.osmBusy ? 'disabled' : ''}>${st.osmBusy ? 'Загружаю…' : o.osmAt ? 'Обновить из OpenStreetMap' : 'Найти всех работодателей рядом'}</button>${st.osmBusy && st.osmMsg ? `<p class="small muted" style="margin:6px 0 0">${esc(st.osmMsg)}</p>` : ''}
         <p class="tiny muted">${o.osmAt ? `Загружено ${esc(ago(o.osmAt))}, всего в списке ${list.length}.` : 'Сейчас в списке только 27 работодателей из стартового набора. OpenStreetMap добавит все школы, колледжи, больницы и IT-компании вокруг — бесплатно, без ключей.'}</p></div>
       ${due.length ? `<div class="sec-h"><h2>Второе письмо <span class="n">${due.length}</span></h2><span class="small muted">7 дней без ответа</span></div><div class="group">${due.slice(0, 5).map(e => card(e, true)).join('')}</div>` : ''}
       <div class="sec-h"><h2>5 писем на сегодня</h2></div>
@@ -1450,12 +1504,23 @@ Right to work in the UK, no sponsorship needed. Lives in Bishop's Stortford.`;
     if (inp) {
       inp.oninput = () => { st.input = inp.value; LS.set('draft', st.input); };
       $('#go', v).onclick = () => analyze(inp.value);
+      // A job description as a file: PDFs are read column by column (role profiles laid out in a table)
+      const jf = $('#jobFile', v);
+      if (jf) jf.onchange = async () => {
+        const f = jf.files[0]; if (!f) return;
+        toast('Читаю файл…');
+        try { const r = await readCvFile(f, { columns: true }); const t = String(r.text || '').trim(); if (t.length < 150) { toast('В файле почти нет текста (скан?). Вставь текст вручную.'); return; } inp.value = t; st.input = t; LS.set('draft', t); analyze(t); }
+        catch (e) { toast(String(e.message || e)); }
+      };
       $('#paste', v).onclick = async () => {
         try { const t = await navigator.clipboard.readText(); inp.value = t; st.input = t; LS.set('draft', t); if (t.trim()) analyze(t); }
         catch (e) { inp.focus(); toast('Нажми и удерживай поле, чтобы вставить'); }
       };
     }
     $$('[data-copy-answer]', v).forEach(b => b.onclick = () => copy(st.result.answers[+b.dataset.copyAnswer].a, b));
+    const mkf = $('#mkFlip', v); if (mkf) mkf.onclick = () => { const r = st.result; r.marketSet = true; setMarket(r, r.market === 'B' ? 'A' : 'B'); scoreFit(r); render(); };
+    const ja = $('#jobAsk', v); if (ja) { ja.onclick = () => askJob(st.result, $('#jobQ', v).value); $('#jobQ', v).onkeydown = e => { if (e.key === 'Enter') ja.click(); }; }
+    $$('[data-jq]', v).forEach(b => b.onclick = () => askJob(st.result, b.dataset.jq));
     const ap = $('#applied', v); if (ap) ap.onclick = addFromResult;
     const lt = $('#later', v); if (lt) lt.onclick = saveLater;
     const cl = $('#clear', v); if (cl) cl.onclick = () => { st.result = null; st.input = ''; st.letter = ''; LS.set('draft', ''); render(); window.scrollTo(0, 0); $('#jobInput').focus(); };

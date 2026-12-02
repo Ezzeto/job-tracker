@@ -5,7 +5,7 @@
  * generates and keeps in Script Properties (Job Tracker menu → Show sync token).
  */
 
-const SCRIPT_VERSION = 25; // 25 = ask the tracker in Telegram (questions, /stats, charts as pictures), newsletters no longer read as job emails; 24 = the 'apply from the PC' list shared by the phone and the extension's application session; 23 = AI conclusions of the week from the phone in the Sunday email; 22 = jobs from alert emails, forgotten applications added from confirmations, free calendar slots, Telegram; 21 = employers you contacted (synced with the phone), their replies and vacancy pages watched; 20 = calendar events from voice notes on the phone; 19 = home lab tasks finished on the phone (learned skills); 18 = Precise Fit, Interview chance, CV type and Minutes columns; 17 = phone app: follow-ups recorded from the phone, status hints from Gmail (action=inbox); 16 = job links: other addresses and a pause when a site answers 429, 6-hour cache; 15 = weekly summary email on Sundays; 14 = a compact copy in Drive (JobTracker/job-tracker-latest.json) for the weekly summary; 13 = phone app: reads job ads by link, keeps your profile, quick status changes, Job ad column; 12 = 12 = how you applied, ad age, applicants, why rejected; 11 = Verdict column, bad 'Next step' dates ignored; 10 = merges a leftover pre-2.0 sheet; 9 = Type and Placement rules columns
+const SCRIPT_VERSION = 26; // 26 = the phone's employer search through the script when OpenStreetMap is busy; 25 = ask the tracker in Telegram (questions, /stats, charts as pictures), newsletters no longer read as job emails; 24 = the 'apply from the PC' list shared by the phone and the extension's application session; 23 = AI conclusions of the week from the phone in the Sunday email; 22 = jobs from alert emails, forgotten applications added from confirmations, free calendar slots, Telegram; 21 = employers you contacted (synced with the phone), their replies and vacancy pages watched; 20 = calendar events from voice notes on the phone; 19 = home lab tasks finished on the phone (learned skills); 18 = Precise Fit, Interview chance, CV type and Minutes columns; 17 = phone app: follow-ups recorded from the phone, status hints from Gmail (action=inbox); 16 = job links: other addresses and a pause when a site answers 429, 6-hour cache; 15 = weekly summary email on Sundays; 14 = a compact copy in Drive (JobTracker/job-tracker-latest.json) for the weekly summary; 13 = phone app: reads job ads by link, keeps your profile, quick status changes, Job ad column; 12 = 12 = how you applied, ad age, applicants, why rejected; 11 = Verdict column, bad 'Next step' dates ignored; 10 = merges a leftover pre-2.0 sheet; 9 = Type and Placement rules columns
 const SHEET = 'Applications';
 const SUMMARY = 'Summary';
 const COLS = [
@@ -751,6 +751,8 @@ function doPost(e) {
   let body;
   try { body = JSON.parse(e.postData.contents); } catch (err) { return json_({ ok: false, error: 'Invalid JSON' }); }
   if (!checkToken_(body.token)) return json_({ ok: false, error: 'Wrong token' });
+  // The phone's employer search when every public Overpass server is busy: the same query from Google's servers
+  if (body.osmQuery) return json_(osm_(String(body.osmQuery)));
   const sh = ensureSheet_();
   const lock = LockService.getScriptLock(); lock.waitLock(20000);
   try {
@@ -1079,6 +1081,21 @@ function busy_(days) {
     const ev = CalendarApp.getDefaultCalendar().getEvents(now, end).map(e => ({ s: e.getStartTime().toISOString(), e: e.getEndTime().toISOString(), allDay: e.isAllDayEvent(), title: e.getTitle().slice(0, 60) }));
     return { ok: true, busy: ev, tz: Session.getScriptTimeZone() };
   } catch (e) { return { ok: false, error: 'Calendar is not allowed yet: run scanInbox in Apps Script once and approve' }; }
+}
+
+// ---------- Employers nearby: Overpass from Google's servers (26) ----------
+function osm_(q) {
+  if (q.length > 3000 || !/^\[out:json\]/.test(q)) return { ok: false, error: 'Bad query' };
+  const hosts = ['https://overpass-api.de/api/interpreter', 'https://overpass.kumi.systems/api/interpreter', 'https://overpass.private.coffee/api/interpreter'];
+  for (let i = 0; i < hosts.length; i++) {
+    try {
+      const r = UrlFetchApp.fetch(hosts[i], { method: 'post', payload: { data: q }, muteHttpExceptions: true });
+      if (r.getResponseCode() !== 200) continue;
+      const d = JSON.parse(r.getContentText());
+      if (d && Array.isArray(d.elements) && !(d.remark && /runtime error|timed? ?out/i.test(d.remark))) return { ok: true, osm: { elements: d.elements } };
+    } catch (e) { /* next server */ }
+  }
+  return { ok: false, error: 'OpenStreetMap is busy' };
 }
 
 // ---------- Telegram (22) ----------

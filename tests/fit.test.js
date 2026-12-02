@@ -118,3 +118,23 @@ test('voice note: the AI answer is checked, unknown companies and bad dates are 
   const r2 = await L.voiceNote({ key: 'gsk_x', fetch: fetch2 }, { text: 'x', companies: ['Harlow College'], today: '2026-11-26' });
   assert.equal(r2.company, null); assert.equal(r2.status, null); assert.equal(r2.event, null); assert.equal(r2.nextDate, null);
 });
+
+test('salary: the advertised range, similar saved jobs, an AI estimate and the figure to name', () => {
+  require('../lib/analyzer.js');
+  const Sal = require('../lib/salary.js');
+  const A = globalThis.JT_Analyzer;
+  const apps = ['£24,000', '£26,000', '£25,000', '£40,000'].map((s, i) => ({ title: i === 3 ? 'Senior Network Architect' : 'IT Support Technician', salaryText: s }));
+  // Advertised: the top of the range for full-time
+  const ad = Sal.estimate({ title: 'IT Support Technician', salary: A.parseSalary('£24,000 - £28,000') }, apps, {}, null, 'A');
+  assert.equal(ad.ask.annual, 28000);
+  // Not advertised: similar jobs (the architect is not similar) and the AI estimate
+  const est = Sal.estimate({ title: 'IT Support Technician' }, apps, { salaryThresholdA: 0 }, { payEstimate: { min: 23000, max: 27000, period: 'year' } }, 'A');
+  assert.equal(est.similar.n, 3);
+  assert.equal(est.similar.median, 25000);
+  assert.deepEqual(est.ai, { lo: 23000, hi: 27000 });
+  assert.equal(est.ask.annual, 25000);
+  assert.match(est.ask.why, /similar jobs you saved and the AI estimate/);
+  // Part-time: per hour as well
+  const b = Sal.estimate({ title: 'IT Technician', salary: A.parseSalary('£12.50 per hour') }, [], {}, null, 'B');
+  assert.match(b.ask.text, /^£12\.50 an hour/);
+});
