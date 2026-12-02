@@ -8,7 +8,7 @@ A job search assistant for entry-level IT roles in the UK, in three parts that s
 
 I built it for my own job search: a Computing student looking for part-time IT support work alongside study, and full-time only where a role is worth a study break.
 
-![The panel on a job page: the key facts, four questions answered, and tabs for the analysis, skills, the job, the application and documents](docs/images/job-panel.jpg)
+![The panel on a job page: the verdict, the key facts, what to ask for pay, and the requirements AI read](docs/images/job-panel.jpg)
 
 | The website on a laptop | The website on a phone | The extension's dashboard |
 | --- | --- | --- |
@@ -33,32 +33,36 @@ I built it for my own job search: a Computing student looking for part-time IT s
 
 ### On a job page
 
-Open a job on LinkedIn, Indeed, Reed, Totaljobs, CV-Library, CWJobs, Glassdoor, jobs.ac.uk or one of a dozen other boards. A badge in the corner shows the score. Click it and the panel opens.
+Open a job on LinkedIn, Indeed, Reed, Totaljobs, CV-Library, CWJobs, Glassdoor, jobs.ac.uk or one of a dozen other boards. A badge in the corner shows the score. Click it and one compact panel opens. It scrolls from top to bottom, with no tabs:
 
-**At the top**, the facts that decide most things: pay (also read from LinkedIn's chips such as *35K GBP/yr*), part-time or full-time, hybrid or remote with office days, the ad's age and how many people applied. Under them, four questions:
+1. **The job and the verdict.** The big number is the share of the ad's requirements you meet. Under it: *Apply*, *Tailor the CV and apply*, *Check first* or *Better not to apply*, and how sure the tracker is.
+2. **The facts that decide most things:**
+   - pay (also read from LinkedIn's chips such as *35K GBP/yr*);
+   - market B (part-time alongside study) or A (full-time); an ad that never says part-time counts as full-time;
+   - hybrid or remote with office days;
+   - how old the ad is and how many people applied.
+3. **What to ask for pay.** When the ad gives a range, the figure is near its top. When it gives none, the tracker works one out from similar jobs you saved and an AI estimate, labelled as an estimate. Part-time pay is shown per hour as well.
+4. **Chance of an invitation**, from your own history. Under 5 screenings it only says *above / below / about your usual*.
+5. **Warnings:**
+   - hard blocks (a driving licence, years far above yours);
+   - an agency or a job board posting under its own name (DICE, CV-Library…), with the real employer when AI finds it;
+   - a full-time job that is not worth a study break;
+   - a job you already applied for through another site.
+6. **The requirements AI read**, each marked against your evidence: ✓ real work or home lab, ~ similar tool, ✕ none, ? check. Below them: why the skills score is what it is, the ad's tools as coloured chips (know well / basic / missing), and the benefits and key details.
+7. **Buttons:**
+   - *Cover letter*: the reason for wanting this employer is suggested from the ad, and you can change it first;
+   - *CV for this job* (Word or PDF);
+   - *Form answers*;
+   - *For tonight*: puts the job into the evening session with its pack ready.
+8. **Ask about this job.** A chat with AI about this one job: *Should I apply?*, *What should I ask for pay?*, *What am I missing?*, interview questions, or anything else. It answers from the ad, your profile and facts, and the tracker's analysis.
 
-| Question | What answers it |
-| --- | --- |
-| **Do I fit?** | Two scores side by side. The skills score compares the tools in the ad with your skill levels. The requirements score uses the ad's requirements, read by AI or from its sections and checked against your evidence for each skill: real work counts 1, a home lab 0.6, a similar tool 0.4. |
-| **Will they answer?** | Your own history: channel, level, ad age, applicants, tailored CV. Under 5 screenings it only says *above / below / about your usual* and why; the percentage appears from 5 screenings. |
-| **Suits me?** | Market B (alongside study) or A (full-time, only if worth a study break: a known company, the salary threshold, a growth path), office days, and hard blocks such as a driving licence. |
-| **Risks** | An agency or a job board posting under its own name (DICE, CV-Library…) hiding the employer, an old ad, 100+ applicants, a repost, a job you already applied for through another site. |
+Pressing *Apply* on the site saves the application by itself, with the description, benefits, contacts, the CV you used and how you applied. The panel then shows the application's own fields, as before: status, salary, how you applied, the cover letter, *CV tailored*, notes, the job details, the history with *undo*, and *I did not apply — remove*.
 
-**Five tabs** do the rest without opening the dashboard:
-
-![The five tabs of the job panel: Analysis, Skills, Job, Application, Documents](docs/images/job-panel-tabs.jpg)
-
-- **Analysis.** Each requirement marked ✓ ~ ✕ ?, the chance of an invitation, why the skills score is what it is, and *Wrong verdict?* to collect cases for tests.
-- **Skills.** Tools in the ad: the ones you know well, know basically, or lack. Also requirements you do not meet, what to prepare for the interview, and your CV against the ad (which of your skills the CV does not mention).
-- **Job.** Pay, posting, benefits, key details and the full description. What the employer does and offers (from the ad), with links to Google, Glassdoor, Companies House and LinkedIn.
-- **Application.** Status, salary, how you applied, the cover letter you sent, notes and the job details. The history has *undo* on every change, *I applied — save it* and *I did not apply — remove*.
-- **Documents.** *Tailor the CV* as Word or PDF, a cover letter written from your facts, answers to the form questions, and *Prepare a pack for tonight's session*.
-
-Pressing *Apply* on the site saves the application by itself, with the description, benefits, contacts, the CV you used and how you applied.
+![The panel step by step: the verdict and facts, a question to the AI, the cover letter, a saved application](docs/images/job-panel-steps.jpg)
 
 ![A cover letter written in the panel](docs/images/job-panel-letter.jpg)
 
-The letter is written only from your facts. The reason for wanting this employer is suggested from the ad, and you can edit it before writing. The letter comes out complete: no placeholders. Any tool it names that is not in your facts is flagged.
+The letter is written only from your facts and comes out complete, with no placeholders. Any tool it names that is not in your facts is flagged.
 
 The toolbar popup checks the page you are on, adds it by hand, fills in a form or opens the session and the dashboard.
 
@@ -113,12 +117,11 @@ For evenings at the PC. During the day you put jobs *for tonight* from the job p
 
 ![The application session](docs/images/session.jpg)
 
-*Start the session* opens the jobs one by one. On the application form, *Fill in this application form* fills in what it can:
-- your name, contacts, right to work, sponsorship, notice and salary;
-- the letter and the answers;
-- which CV file to attach.
+*Start the session* opens the jobs one by one. On an application form (on any employer site, in a session or not), *Fill in this application form* works in two passes:
+- **Code fills what it knows:** your name, contacts, right to work, sponsorship, licence, notice, salary, the letter and the prepared answers, and which CV file to attach.
+- **AI fills the rest in one go:** questions the code does not recognise, such as your highest education, current job title, a yes/no or a free-text question. It uses your profile (availability, location, salary expectations, experience), your CV and your facts. For a dropdown it picks one of the offered options. It leaves a field empty only when your data truly does not hold the answer (a date of birth, an NI number, referees).
 
-Anything it is unsure of is outlined in orange, what is left for you in red. You check and press *Submit* yourself. The application is recorded with the time it took, and the next job opens.
+Anything filled by AI or unsure is outlined in orange, what is left for you in red. You check and press *Submit* yourself. The application is recorded with the time it took, and the next job opens.
 
 ![A form after autofill](docs/images/autofill.jpg)
 
@@ -135,10 +138,10 @@ What each page does:
   - rejections and invitations from Gmail, applied with one tap;
   - interview slots from your calendar, follow-ups with the email ready, the best jobs from alert emails;
   - a voice note after a call that becomes a status, a next step and a calendar event.
-- **Check a job:** paste a link or the ad text. It gets the same score as in the extension, a CV tailored to the ad and a cover letter, and *For later* sends it to the PC session.
+- **Check a job:** paste a link or the ad text, or upload a PDF or Word job description. PDFs such as role profiles are read column by column. You get the same score as in the extension, what to ask for pay, a CV tailored to the ad, a cover letter and form answers. *Ask about this job* is a chat with AI about it. The market tag switches between A and B by hand. *For later* sends the job to the PC session.
 - **Statistics:** conversion to screening with a likely range, the funnel, sources, agency against direct, tailored against standard CV, fast rejections, salaries, and *Ask the tracker*.
 - **Week:** a summary and the cost of one screening by channel.
-- **Employers nearby:** schools, colleges, hospitals and IT companies from OpenStreetMap on a map, with cold emails and reminders.
+- **Employers nearby:** schools, colleges, hospitals and IT companies from OpenStreetMap on a map, with cold emails and reminders. The search runs in two light parts (education first) with progress shown. When the public servers are busy it moves to the next mirror, then goes through your sheet's script.
 - **Also:** CV and skills, an offer and salary page, email templates.
 
 ![The web app on a laptop](docs/images/web-today.jpg)
@@ -245,7 +248,7 @@ The rule throughout: **AI extracts and drafts, code computes.**
 No build step and no runtime dependencies for the extension: Chrome loads the files as they are.
 
 ```bash
-npm test          # 203 unit tests with node:test (Node 20+)
+npm test          # 207 unit tests with node:test (Node 20+)
 ```
 
 ```bash
@@ -287,6 +290,7 @@ lib/chance.js            chance of an invitation from your history
 lib/market.js            markets A and B, office days, intermediaries, form answers
 lib/llm.js               AI client: requirements, letters, answers, employer summary
 lib/assistant.js         the assistant's numbers and rules
+lib/salary.js            pay: the ad, similar saved jobs, an AI estimate and what to ask for
 lib/review.js            weekly review, cost of a screening, ask-the-tracker queries
 lib/learn.js             what you lack most often, with home lab tasks
 lib/packs.js             application packs for the session

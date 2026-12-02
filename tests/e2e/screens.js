@@ -49,6 +49,8 @@ const FORM = `<!doctype html><html><head><meta charset="utf-8"><title>Apply: IT 
   <fieldset><legend>Do you have the right to work in the UK?</legend><label style="font-weight:400"><input type="radio" name="rtw"> Yes</label><label style="font-weight:400"><input type="radio" name="rtw"> No</label></fieldset>
   <label for="sp">Will you require visa sponsorship?</label><select id="sp"><option value="">Select…</option><option>Yes</option><option>No</option></select>
   <label for="why">Why do you want to work in education?</label><textarea id="why" rows="3"></textarea>
+  <label for="edu">Highest level of education</label><select id="edu"><option value="">Select…</option><option>GCSE</option><option>A-levels</option><option>Undergraduate degree (in progress)</option><option>Undergraduate degree</option></select>
+  <label for="cur">Current job title</label><input id="cur">
   <label style="font-weight:400"><input type="checkbox"> I agree to the privacy policy</label>
   <button type="submit">Submit application</button></form></body></html>`;
 const CV = "Alex Morgan\nIT Support\n\nPROFILE\nSecond-year Computing student supporting Microsoft 365 users for small businesses. Available 3 days a week.\n\nSKILLS\n• Windows 11, Microsoft 365, Active Directory, Intune, osTicket\n\nEXPERIENCE\nFreelance IT Support | Self-employed | 2024 – present\n• Reset passwords and unlocked accounts in Active Directory for 20 users\n• Fixed Wi-Fi and printer faults on site and remotely\n• Set up Intune policies for new laptops\n\nCustomer Service Assistant | High Street Café | 2022 – 2025\n• Served around 250 customers a shift\n• Trained 12 new staff\n\nEDUCATION\nBSc Computing, second year";
@@ -56,11 +58,13 @@ const CV = "Alex Morgan\nIT Support\n\nPROFILE\nSecond-year Computing student su
 // The AI is mocked: answers are fixed English text, so the screenshots never depend on a live model
 const AI = body => {
   const sys = (body.messages[0] || {}).content || '';
+  if (/fill in a UK job application form/.test(sys)) { const fields = JSON.parse(body.messages[1].content.split('FIELDS:\n')[1].split('\nReturn')[0]); return JSON.stringify({ answers: fields.map(f => ({ i: f.i, value: f.options.length ? (f.options.find(o => /in progress|^no$/i.test(o)) || '') : /education/i.test(f.q) ? 'Because supporting staff and students is work I enjoy, and a college is a place where good IT support makes a visible difference every day.' : /current|job title/i.test(f.q) ? 'Freelance IT Support Technician' : '', sure: false })) }); }
   if (body.response_format) {
     if (/tells about the employer/.test(sys)) return JSON.stringify({ about: ['A further education college with two campuses in Hertfordshire', 'The IT team supports around 900 staff and students'], offers: ['Funded training and certifications', '27 days holiday plus bank holidays', 'Pension scheme'], why: 'I would like to help staff and students at a college where reliable IT keeps teaching running.' });
     if (/job search tracker/.test(sys)) return JSON.stringify({ filter: { text: 'college' }, groupBy: null, show: 'count' });
     return JSON.stringify({ essential: ['Experience supporting Microsoft 365 and Active Directory users', 'Windows 10/11 troubleshooting and imaging', 'Excellent customer service and communication skills', 'Logging and resolving tickets in a service desk system'], desirable: ['Intune or SCCM', 'ITIL Foundation'], officeDays: 2, level: 'junior', agency: false, employer: null, questions: ['Why do you want to work in education?'] });
   }
+  if (/decide about and prepare for ONE job/.test(sys)) return 'Yes, apply: you meet all 4 essential requirements, and it is part-time near home, which fits market B. Ask for £12.80 an hour, the top of the advertised range. Prepare a story about a ticket you closed in osTicket; ITIL Foundation is the one gap, and it is only desirable.';
   if (/cover letters/.test(sys)) return 'Dear Hiring Manager,\n\nI would like to help staff and students at Northgate College, where reliable IT keeps teaching running, and I am applying for the IT Support Technician role.\n\nAs a freelance IT support technician I administer Microsoft 365 users and licences, reset passwords and unlock accounts in Active Directory, and fix Windows, Wi-Fi and printer faults on site and remotely. In my home lab I enrol devices in Intune and log and close tickets in osTicket.\n\nThree years in customer service taught me to stay patient and explain things clearly, which matters on a busy service desk.\n\nI can work three days a week alongside my Computing degree and can start immediately.';
   if (/5–8 tasks/.test(sys)) return '- Monday: 3 market B applications to colleges and schools\n- Tuesday: follow up Northgate College and Riverside High School\n- Wednesday: 2 market B applications with a tailored CV\n- Saturday: 3 cold emails to employers nearby\n- Sunday: the Jira home lab task (about 2 hours)';
   if (/job search coach/.test(sys)) return 'Today: send the follow-up to Riverside High School (6 working days without a reply) and two market B applications — you are 4 short of this week\'s target. Direct applications have answered 3 times more often than agencies, so start with the college jobs.';
@@ -113,18 +117,21 @@ async function extension() {
   await page.goto('https://www.reed.co.uk/jobs/it-support-technician/56123456'); await wait(4000);
   const H = '#job-tracker-host >> css=';
   await page.screenshot({ path: path.join(TMP, 'badge.png') }); await cyr(page, 'badge');
-  await page.click(H + '.badge'); await wait(2500);
-  await page.screenshot({ path: path.join(TMP, 'panel-analysis.png') }); await cyr(page, 'panel-analysis');
-  await page.click(H + '[data-tab="sk"]'); await wait(400); await page.screenshot({ path: path.join(TMP, 'panel-skills.png') }); await cyr(page, 'panel-skills');
-  await page.click(H + '[data-tab="job"]'); await wait(1500); await page.screenshot({ path: path.join(TMP, 'panel-job.png') }); await cyr(page, 'panel-job');
-  await page.click(H + '[data-tab="doc"]'); await wait(1500);
+  await page.click(H + '.badge'); await wait(3000);
+  const scroll = y => page.evaluate(v => { const h = document.querySelector('#job-tracker-host').shadowRoot.querySelector('.jt'); h.scrollTop = v === 'end' ? h.scrollHeight : v; }, y);
+  await page.screenshot({ path: path.join(TMP, 'panel-top.png') }); await cyr(page, 'panel-top');
+  // A question to the AI about this job
+  await page.click(H + '[data-q]'); await wait(1800); await scroll('end'); await wait(300);
+  await page.screenshot({ path: path.join(TMP, 'panel-chat.png') }); await cyr(page, 'panel-chat');
+  // The cover letter: the reason for this employer is suggested from the ad, then the letter is written
   await page.click(H + '[data-act="letter"]'); await wait(1500);
-  await page.evaluate(() => { const h = document.querySelector('#job-tracker-host').shadowRoot.querySelector('.jt'); h.scrollTop = 120; });
+  await page.click(H + '#letterGo'); await wait(1800);
+  await page.evaluate(() => { const r = document.querySelector('#job-tracker-host').shadowRoot; const h = r.querySelector('.jt'), t = r.querySelector('textarea.letter'); h.scrollTop = t.offsetTop - 160; });
   await page.screenshot({ path: path.join(TMP, 'panel-letter.png') }); await cyr(page, 'panel-letter');
-  await page.click(H + '[data-tab="app"]'); await wait(300);
-  await page.click(H + '[data-act="applied"]'); await wait(2000);
-  await page.selectOption(H + '#status', 'screening'); await page.fill(H + '#salaryText', '£25,000'); await page.click(H + '#save'); await wait(900);
-  await page.evaluate(() => { const h = document.querySelector('#job-tracker-host').shadowRoot.querySelector('.jt'); h.scrollTop = h.scrollHeight; });
+  // Saved as applied: the old compact fields, history with undo
+  await page.click(H + '[data-act="applied"]'); await wait(2200);
+  await page.selectOption(H + '#status', 'screening'); await page.fill(H + '#salaryText', '£25,000'); await page.click(H + '#save'); await wait(1000);
+  await page.evaluate(() => { const r = document.querySelector('#job-tracker-host').shadowRoot; r.querySelectorAll('.sec details').forEach(d => { if (/History/.test(d.textContent)) d.open = true; }); const h = r.querySelector('.jt'), f = r.querySelector('#status'); h.scrollTop = f.closest('.sec').offsetTop - 60; });
   await page.screenshot({ path: path.join(TMP, 'panel-application.png') }); await cyr(page, 'panel-application');
   // put the demo applications back (the one saved above is kept)
   const keep = await sw.evaluate(async () => (await chrome.storage.local.get('apps')).apps);

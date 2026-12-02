@@ -66,3 +66,17 @@ test('fetchOsm: a busy server (502) moves on to the next mirror; all busy gives 
   const bad = []; await assert.rejects(O.fetchOsm('x', { fetch: async u => { bad.push(u); return new Response('bad', { status: 400 }); } }));
   assert.equal(bad.length, 1);
 });
+
+test('fetchOsm: a 200 answer with a runtime error remark is busy, not "nothing found"; queries are split in two', async () => {
+  const O = require('../lib/outreach.js');
+  const hits = [];
+  const fetch = async url => { hits.push(url); return url.includes('overpass-api.de') ? new Response(JSON.stringify({ elements: [], remark: 'runtime error: Query timed out in "query" at line 1 after 26 seconds.' }), { status: 200 }) : new Response(JSON.stringify({ elements: [{ id: 7 }] }), { status: 200 }); };
+  const d = await O.fetchOsm('[out:json];', { fetch });
+  assert.equal(d.elements.length, 1);
+  assert.equal(hits.length, 2);
+  const qs = O.overpassQueries(51.87, 0.16, 15);
+  assert.equal(qs.length, 2);
+  assert.match(qs[0].q, /school\|college\|university/);
+  assert.match(qs[0].q, /around:15000,51.87,0.16/);
+  assert.match(qs[1].q, /hospital/);
+});

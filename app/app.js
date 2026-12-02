@@ -41,7 +41,7 @@ Certificates: CompTIA A+ in progress; Cisco "Introduction to Modern AI".
 Right to work in the UK, no sponsorship needed. Lives in Bishop's Stortford.`;
   const DEFAULT_LOCAL = () => ({
     targets: { B: 7, A: 5, C: 3 }, studyDays: [3, 4], mail: 'auto', from: '',
-    ai: { key: '', model: '' }, facts: DEFAULT_FACTS, llmCache: {}, cvs: {}, learned: {}, learnTasks: {}, learnNotes: {}, outreach: { radius: 30, primary: false, osmAt: '' }, cvLink: '', alertsHidden: {}, briefs: {}, reviews: {}, offers: [],
+    ai: { key: '', model: '' }, facts: DEFAULT_FACTS, llmCache: {}, cvs: {}, learned: {}, learnTasks: {}, learnNotes: {}, outreach: { radius: 15, primary: false, osmAt: '' }, cvLink: '', alertsHidden: {}, briefs: {}, reviews: {}, offers: [],
     snooze: {}, noChannel: {}, inboxDone: [], later: [], employers: null, templates: {}, tplJob: { title: '', company: '', name: '' }, why: '',
   });
   const st = {
@@ -296,7 +296,15 @@ Right to work in the UK, no sponsorship needed. Lives in Bishop's Stortford.`;
     const agency = F.isAgency({ company: job.company, description: job.description });
     const res = { job: { ...job, title: job.title || 'Без названия' }, an, c, market, office, worth, dup, agency, answers: Mk.answers(full, p, an), startedAt: Date.now() };
     scoreFit(res);
+    payOf(res);
     return res;
+  }
+  // Pay for this job: the ad, similar jobs in your sheet, the AI estimate when the ad says nothing, and what to name
+  function payOf(res) {
+    const SL = window.JT_Salary; if (!SL) return;
+    res.pay = SL.estimate({ ...res.job, salary: res.an.salary }, st.rows.map(r => ({ title: r.title, salaryText: r.salary })), profile(), res.ai, res.market);
+    const sal = (res.answers || []).find(x => /salary/i.test(x.q));
+    if (sal && !res.an.salary && res.pay.ask) sal.a = res.pay.ask.text;
   }
   async function analyze(raw) {
     st.busy = true; st.error = ''; st.result = null; st.letter = ''; st.letterWarn = []; render();
@@ -371,11 +379,12 @@ Right to work in the UK, no sponsorship needed. Lives in Bishop's Stortford.`;
     const p = profile(), full = { ...res.job, salary: res.an.salary, workTypes: res.an.workTypes, market: mk };
     res.worth = mk === 'A' ? Mk.worthLeave(full, p) : null;
     res.answers = Mk.answers(full, p, res.an);
+    payOf(res);
   }
   async function aiExtract(res) {
     if (!st.local.ai.key || res.aiBusy || res.ai) return;
     res.aiBusy = true; render();
-    try { res.ai = await LLM.extract(aiCfg(), res.job); if (res.ai.officeDays != null && res.office == null) res.office = res.ai.officeDays; if (res.ai.workType && !res.marketSet) setMarket(res, res.ai.workType === 'part-time' ? 'B' : 'A'); scoreFit(res); }
+    try { res.ai = await LLM.extract(aiCfg(), res.job); if (res.ai.officeDays != null && res.office == null) res.office = res.ai.officeDays; if (res.ai.workType && !res.marketSet) setMarket(res, res.ai.workType === 'part-time' ? 'B' : 'A'); scoreFit(res); payOf(res); }
     catch (e) { res.aiError = String(e.message || e); }
     res.aiBusy = false; if (st.result === res) render();
   }
@@ -608,6 +617,7 @@ Right to work in the UK, no sponsorship needed. Lives in Bishop's Stortford.`;
         <div><h2>${esc(r.job.title)}</h2><p class="small muted">${esc(r.job.company || 'компания не указана')}</p></div>
         <div class="verdict" style="--c:${v[1]}"><div class="score" title="Точный Fit по требованиям вакансии">${esc(r.fit && r.fit.score != null && c.verdict !== 'skip' ? r.fit.score + '%' : d.text)}</div><div><div class="v">${v[0]}</div><p class="small muted">${esc(tr(d.hint || ''))}</p></div></div>
         <div class="tags">${tags}</div>
+        ${r.pay ? `<div class="note small">${r.pay.ad ? `Зарплата в вакансии: <b>${esc(window.JT_Salary.fmt(r.pay.ad))}</b>` : `Зарплата не указана${r.pay.ai ? ` · оценка AI: ${esc(window.JT_Salary.fmt(r.pay.ai))}` : ''}${r.pay.similar ? ` · похожие вакансии: ${esc(window.JT_Salary.money(r.pay.similar.median))} (${r.pay.similar.n})` : ''}`}${r.pay.ask ? `<br>Называть: <b>${esc(r.pay.ask.text)}</b>${r.pay.ask.why ? ` <span class="muted">— ${esc(r.pay.ask.why)}</span>` : ''}` : ''}</div>` : ''}
         ${officeBad ? `<div class="note bad">Для работы с учёбой не подходит: офис ${r.office} ${plural(r.office, 'день', 'дня', 'дней')} в неделю.</div>` : ''}
         ${worthWhy ? `<div class="note small">Full-time без признаков «стоит академа»: ${esc(worthWhy)}.</div>` : ''}
         ${r.agency ? '<p class="small muted">Агентства пока дали 0 скринингов из 28. Если работодатель известен — лучше откликнуться у него напрямую.</p>' : ''}
@@ -1151,12 +1161,27 @@ Right to work in the UK, no sponsorship needed. Lives in Bishop's Stortford.`;
     return { to: e.email || '', subject, body };
   }
   const empSearch = e => e.type === 'it' && /MSP|рядом/.test(e.name) ? `https://www.google.com/maps/search/${encodeURIComponent('IT support company near ' + (profile().home || 'Bishop\'s Stortford'))}` : `https://www.google.com/search?q=${encodeURIComponent(`"${e.name.replace(/:.*$/, '')}" ${e.town || ''} IT vacancies OR jobs`)}`;
+  // Overpass straight from the phone; if every public server is busy, your sheet's script asks it from Google's servers
+  async function osmOnce(q) {
+    try { return await OR.fetchOsm(q); }
+    catch (e) {
+      if (!st.cfg) throw e;
+      const r = await api('POST', null, { osmQuery: q });
+      if (r && r.osm && Array.isArray(r.osm.elements)) return r.osm;
+      throw e;
+    }
+  }
   async function importOsm() {
     const o = st.local.outreach, home = homeLL();
-    st.osmBusy = true; render();
+    st.osmBusy = true; st.osmMsg = ''; render();
     try {
-      const d = await OR.fetchOsm(OR.overpassQuery(home[0], home[1], o.radius));
-      const found = OR.fromOsm(d.elements, home, { primary: o.primary });
+      const parts = OR.overpassQueries(home[0], home[1], o.radius), elements = [], failed = [];
+      for (let i = 0; i < parts.length; i++) {
+        st.osmMsg = `Ищу: ${parts[i].label} (${i + 1}/${parts.length})…`; render();
+        try { elements.push(...(await osmOnce(parts[i].q)).elements); } catch (e) { failed.push(parts[i].label); }
+      }
+      if (!elements.length && failed.length) throw new Error('OpenStreetMap сейчас перегружен (все серверы заняты). Попробуй через 10–15 минут или уменьши радиус.');
+      const found = OR.fromOsm(elements, home, { primary: o.primary });
       const list = employers();
       const norm = x => String(x || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').replace(/\b(the|school|college|ltd)\b/g, ' ').replace(/\s+/g, ' ').trim();
       let added = 0;
@@ -1166,9 +1191,9 @@ Right to work in the UK, no sponsorship needed. Lives in Bishop's Stortford.`;
         list.push(f); added++;
       });
       o.osmAt = todayIso(); save();
-      toast(`Найдено ${found.length}, новых ${added}`);
+      toast(`Найдено ${found.length}, новых ${added}` + (failed.length ? ` · не загрузилось: ${failed.join(', ')} — попробуй ещё раз позже` : ''));
     } catch (e) { toast(String(e.message || e)); }
-    st.osmBusy = false; render();
+    st.osmBusy = false; st.osmMsg = ''; render();
   }
   function viewEmployers() {
     const list = employers(), f = st.empFilter, w = weekData(), t = targets(), o = st.local.outreach;
@@ -1185,7 +1210,7 @@ Right to work in the UK, no sponsorship needed. Lives in Bishop's Stortford.`;
       <div><h1>Работодатели рядом</h1><p class="lead">Школы, колледжи, больницы, советы и IT-компании в радиусе ${o.radius} км. Холодных писем на этой неделе: ${w.C} из ${t.C}.</p></div>
       <div id="empMap" style="height:340px;border-radius:var(--r-lg);overflow:hidden;border:1px solid var(--line-2);background:var(--paper-2)" aria-label="Карта работодателей"></div>
       <div class="legend"><span><i style="background:${ECOL.queue}"></i>написать сегодня</span><span><i style="background:${ECOL.todo}"></i>не писал</span><span><i style="background:${ECOL.sent}"></i>написал</span><span><i style="background:${ECOL.replied}"></i>ответили</span><span><i style="background:${ECOL.no}"></i>не подходит</span></div>
-      <div class="paper tight"><div class="row"><select class="input" id="osmRadius" style="width:auto;min-height:40px;padding:6px 34px 6px 12px">${[15, 30, 50].map(r => `<option value="${r}" ${o.radius === r ? 'selected' : ''}>${r} км</option>`).join('')}</select><label class="check small"><input type="checkbox" id="osmPrimary" ${o.primary ? 'checked' : ''}>начальные школы</label></div><button class="btn go block" id="osmLoad" ${st.osmBusy ? 'disabled' : ''}>${st.osmBusy ? 'Загружаю…' : o.osmAt ? 'Обновить из OpenStreetMap' : 'Найти всех работодателей рядом'}</button>
+      <div class="paper tight"><div class="row"><select class="input" id="osmRadius" style="width:auto;min-height:40px;padding:6px 34px 6px 12px">${[15, 30, 50].map(r => `<option value="${r}" ${o.radius === r ? 'selected' : ''}>${r} км</option>`).join('')}</select><label class="check small"><input type="checkbox" id="osmPrimary" ${o.primary ? 'checked' : ''}>начальные школы</label></div><button class="btn go block" id="osmLoad" ${st.osmBusy ? 'disabled' : ''}>${st.osmBusy ? 'Загружаю…' : o.osmAt ? 'Обновить из OpenStreetMap' : 'Найти всех работодателей рядом'}</button>${st.osmBusy && st.osmMsg ? `<p class="small muted" style="margin:6px 0 0">${esc(st.osmMsg)}</p>` : ''}
         <p class="tiny muted">${o.osmAt ? `Загружено ${esc(ago(o.osmAt))}, всего в списке ${list.length}.` : 'Сейчас в списке только 27 работодателей из стартового набора. OpenStreetMap добавит все школы, колледжи, больницы и IT-компании вокруг — бесплатно, без ключей.'}</p></div>
       ${due.length ? `<div class="sec-h"><h2>Второе письмо <span class="n">${due.length}</span></h2><span class="small muted">7 дней без ответа</span></div><div class="group">${due.slice(0, 5).map(e => card(e, true)).join('')}</div>` : ''}
       <div class="sec-h"><h2>5 писем на сегодня</h2></div>

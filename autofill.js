@@ -46,7 +46,20 @@
     if (ctx.cv && ctx.cv.b64) files.cv = { name: ctx.cv.name, type: ctx.cv.type, bytes: Uint8Array.from(atob(ctx.cv.b64), c => c.charCodeAt(0)) };
     lastRep = AF.fill(document, ctx, files);
     sessionStorage.setItem('jtFill', JSON.stringify({ at: Date.now(), packKey: ctx.packKey || '', job: ctx.job || null }));
+    if (ctx.ai && lastRep.unknown.length) await aiFill();
     report();
+  }
+  // One AI request for every field the code left: your profile, CV and facts are the source; options are chosen from the list
+  async function aiFill() {
+    const fs = lastRep.unknown.slice(0, 25);
+    render(`<div class="p"><h3>AI заполняет ${fs.length} пол${fs.length === 1 ? 'е' : 'я'}…</h3><p class="m">Из твоего профиля, CV и фактов.</p></div>`);
+    const r = await send({ type: 'formFill', packKey: ctx.packKey || '', url: location.href, title: document.title, pageText: (document.body.innerText || '').slice(0, 3000), fields: fs.map(f => ({ label: f.label, kind: f.kind, options: AF.optionsOf(f) })) });
+    if (!r || r.error) { lastRep.aiError = r && r.error; return; }
+    (r.answers || []).forEach(x => {
+      const f = fs[x.i]; if (!f || !x.value) return;
+      if (AF.apply(f, x.value)) { lastRep.left = lastRep.left.filter(l => l !== f.label); lastRep.check.push(f.label); lastRep.questions = lastRep.questions.filter(q => q !== f); }
+    });
+    lastRep.unknown = [];
   }
   function report() {
     const r = lastRep, j = ctx.job;
@@ -56,25 +69,13 @@
       <p><b class="g">${r.filled.length}</b> уверенно · <b class="a">${r.check.length}</b> проверь · <b class="r">${r.left.length}</b> осталось тебе</p>
       ${r.check.length ? `<div class="m">Проверь (оранжевая рамка):</div>${list(r.check, 'a')}` : ''}
       ${r.left.length ? `<div class="m">Заполни сам (красная рамка):</div>${list(r.left, 'r')}` : ''}
-      ${r.questions.length && ctx.ai ? `<div class="row"><button class="s" id="ai">Ответить на ${r.questions.length} вопрос(а) с AI</button></div>` : ''}
+      ${r.aiError ? `<p class="m r">AI: ${esc(r.aiError)}</p>` : ''}
+      ${!ctx.ai && r.left.length ? '<p class="m">С бесплатным ключом AI (Settings → AI) остальные поля заполнятся из твоего профиля и CV.</p>' : ''}
       <p class="m" style="margin-top:10px">Submit нажимаешь ты. Многошаговые анкеты (Workday): нажми «Заполнить» на каждом шаге.</p>
       <div class="row"><button class="s" id="again">Заполнить ещё раз</button>${ctx.next ? '<button class="s" id="next">Следующая вакансия</button>' : ''}</div></div>`);
     shadow.getElementById('cl').onclick = button;
     shadow.getElementById('again').onclick = run;
     const nx = shadow.getElementById('next'); if (nx) nx.onclick = () => send({ type: 'sessionNext', skip: true });
-    const ai = shadow.getElementById('ai'); if (ai) ai.onclick = answerAll;
-  }
-  async function answerAll() {
-    const qs = lastRep.questions.slice(0, 6);
-    render(`<div class="p"><h3>Пишу ответы…</h3><p class="m">0 из ${qs.length}</p></div>`);
-    let n = 0;
-    for (const f of qs) {
-      const r = await send({ type: 'llmAnswer', question: f.label, packKey: ctx.packKey || '', url: location.href });
-      if (r && r.text) { AF.put(f, r.text); lastRep.left = lastRep.left.filter(x => x !== f.label); lastRep.check.push(f.label); }
-      n++; const m = shadow.querySelector('.m'); if (m) m.textContent = `${n} из ${qs.length}`;
-    }
-    lastRep.questions = [];
-    report();
   }
 
   // ---------- Did it go through? ----------

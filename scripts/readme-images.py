@@ -15,14 +15,14 @@ def save(img, name, w):
     if img.width > w: img = img.resize((w, round(img.height * w / img.width)), Image.LANCZOS)
     img.convert('RGB').save(os.path.join(OUT, name), quality=84, optimize=True)
 
-save(im('panel-analysis'), 'job-panel.jpg', 1600)
+save(im('panel-top'), 'job-panel.jpg', 1600)
 save(im('panel-letter'), 'job-panel-letter.jpg', 1600)
-# The five tabs of the panel side by side (the panel sits at the right of a 1440 px window, 2x)
-tabs = [im(t).crop((2075, 15, 2865, 1785)) for t in ['panel-analysis', 'panel-skills', 'panel-job', 'panel-application', 'panel-letter']]
-strip = Image.new('RGB', (sum(c.width for c in tabs) + 40 * 6, max(c.height for c in tabs) + 80), (233, 236, 230))
+# The panel step by step, side by side: the verdict, a question to the AI, the cover letter, a saved application
+steps = [im(t).crop((2035, 15, 2865, 1785)) for t in ['panel-top', 'panel-chat', 'panel-letter', 'panel-application']]
+strip = Image.new('RGB', (sum(c.width for c in steps) + 40 * 5, max(c.height for c in steps) + 80), (233, 236, 230))
 x = 40
-for c in tabs: strip.paste(c, (x, 40)); x += c.width + 40
-save(strip, 'job-panel-tabs.jpg', 2400)
+for c in steps: strip.paste(c, (x, 40)); x += c.width + 40
+save(strip, 'job-panel-steps.jpg', 2400)
 save(im('popup'), 'popup.jpg', 380)
 save(im('progress'), 'progress.jpg', 1400)
 save(im('applications'), 'applications.jpg', 1400)
