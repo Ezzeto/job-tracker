@@ -219,6 +219,22 @@
     return { daysAgo, reposted: m.reposted, applicants: m.applicants, applicantsText: m.applicantsText, seenAt: new Date().toISOString() };
   }
 
+  // The block around the job title: company, place, pay and work type chips. Short lines only (not the ad).
+  const HEAD_SEL = '.job-details-fit-level-preferences, .job-details-preferences-and-skills, .jobs-unified-top-card__job-insight, [class*="job-insight" i], [class*="jobsearch-JobInfoHeader" i], [data-testid*="jobDetails" i] [data-testid*="salary" i], [data-testid*="attribute" i], [id*="salaryInfoAndJobType" i]';
+  function headerText(job) {
+    const lines = [];
+    try {
+      // chip by chip: buttons sit side by side with no space between them in the text
+      document.querySelectorAll(HEAD_SEL).forEach(el => { if (lines.length < 30) { const leaves = [...el.querySelectorAll('*')].filter(x => !x.children.length && txt(x)); (leaves.length ? leaves.map(txt) : [txt(el)]).forEach(t => lines.push(...t.split(/\n|·/))); } });
+      const t = String(job.title || '').trim().toLowerCase().slice(0, 40);
+      const h = [...document.querySelectorAll('h1, h2')].find(x => t && txt(x).toLowerCase().includes(t)) || document.querySelector('h1');
+      let el = h;
+      for (let i = 0; el && i < 6; i++) { el = el.parentElement; const n = el ? (el.innerText || '').length : 0; if (n > 200) break; }
+      if (el) lines.push(...(el.innerText || '').slice(0, 2500).split(/\n|·/));
+    } catch (e) { /* the description still has most of it */ }
+    return lines.map(l => l.replace(/\s+/g, ' ').trim()).filter(l => l && l.length < 70).slice(0, 60).join('\n');
+  }
+
   async function buildRecord(originEl, how) {
     let job = await extractJob(originEl);
     if (!job) return null;
@@ -233,6 +249,18 @@
       const raw = job.description || '';
       const h = (Q.looksLikeApplicationForm(raw) && Q.headerFromForm(raw)) || Q.recoverHeader(Q.cleanDescription(raw).text) || Q.recoverHeader(raw);
       if (h && h.title) { job.title = h.title; if (h.company && !job.company) job.company = h.company; }
+    }
+    // The facts shown above the ad (LinkedIn chips '35K GBP/yr + Bonus', 'Hybrid', 'Full-time'; pay in the title)
+    // are often not in the description: read them so pay and work type are not missed
+    const head = headerText(job);
+    if (head) {
+      job.employmentType = [job.employmentType, head].filter(Boolean).join(' ');
+      const hw = A.detectWorkTypes(head);
+      if (hw.length && job.workTypes && job.workTypes.length) job.workTypes = [...new Set(job.workTypes.concat(hw))];
+    }
+    if (!job.salaryText) {
+      const pay = A.parseSalary(job.title || '') || head.split('\n').map(l => l.trim()).filter(l => l.length < 70 && /£|gbp/i.test(l)).map(l => A.parseSalary(l)).find(x => x && x.annualMax >= 8000 && x.annualMax <= 250000);
+      if (pay) job.salaryText = pay.text;
     }
     const profile = await S.getProfile();
     const an = A.analyze(job, profile);
@@ -260,6 +288,7 @@
       description: an.description || job.description, category: an.category, workTypes: an.workTypes,
       salaryText: (an.salary && an.salary.text) || job.salaryText || '', salary: an.salary,
       tools: an.chance.tools, details: an.details, chance: an.chance,
+      fitPrecise: (() => { try { const F = globalThis.JT_Fit; if (!F) return null; const f = F.compute(F.fromAd(an.description || job.description, job.company), profile, job); return { score: f.score, summary: f.summary, source: 'ad' }; } catch (e) { return null; } })(),
       posting: postingFor(originEl, job),
       reqs: I ? I.requirements(an.description || job.description) : null,
       apply: {
@@ -274,56 +303,106 @@
   }
 
   // ---------- Panel (Shadow DOM) ----------
+  // 3.11: the same look as the dashboard and the phone (sage, white paper, forest green), and the AI at work:
+  // requirements read by AI, the precise Fit and the chance computed by code, a cover letter, form answers,
+  // and "For tonight" that puts the job into the application session with its pack prepared.
   let host = null, shadow = null;
+  const L = (en, ru) => (globalThis.JT_I18n && JT_I18n.lang === 'ru' ? ru : en);
   const CSS = `
   :host{all:initial}
-  .jt{position:fixed;top:16px;right:16px;z-index:2147483646;width:360px;max-height:calc(100vh - 32px);overflow:auto;
-    background:#fbfcfd;color:#1c2733;border:1px solid #cfd8e1;border-radius:10px;box-shadow:0 12px 32px rgba(20,40,60,.22);
-    font:13px/1.45 "Segoe UI",system-ui,-apple-system,Roboto,sans-serif}
-  .hd{display:flex;align-items:center;gap:8px;padding:10px 12px;background:#1d3b53;color:#fff;border-radius:9px 9px 0 0}
-  .hd b{font-size:13px;font-weight:600;flex:1}
-  .tk{font:600 11px/1 "Cascadia Mono",Consolas,monospace;background:#2f5877;padding:4px 6px;border-radius:4px}
-  .x{background:none;border:0;color:#fff;font-size:18px;cursor:pointer;line-height:1;padding:0 4px}
-  .bd{padding:12px}
-  label{display:block;font-size:11px;color:#5a6b7d;margin:8px 0 3px}
-  input,select,textarea{width:100%;box-sizing:border-box;border:1px solid #cfd8e1;border-radius:6px;padding:6px 8px;font:inherit;color:inherit;background:#fff}
-  input:focus,select:focus,textarea:focus{outline:2px solid #2f7fb5;outline-offset:0;border-color:#2f7fb5}
+  .jt{position:fixed;top:14px;right:14px;z-index:2147483646;width:400px;max-height:calc(100vh - 28px);overflow:auto;
+    background:#fbfcfa;color:#14201b;border:1px solid #d3d9d0;border-radius:18px;box-shadow:0 16px 40px rgba(10,24,18,.22);
+    font:13.5px/1.5 "Golos Text","Segoe UI",system-ui,-apple-system,Roboto,sans-serif}
+  .hd{display:flex;align-items:center;gap:8px;padding:12px 14px 8px}
+  .hd b{flex:1;font-size:12.5px;color:#5c6a62;font-weight:600}
+  .lg{width:22px;height:22px;border-radius:7px;background:#1d6b4f;position:relative;flex:none}
+  .lg::after{content:"";position:absolute;left:6px;top:5px;width:9px;height:5px;border-left:2.5px solid #fff;border-bottom:2.5px solid #fff;transform:rotate(-45deg)}
+  .tk{font:600 11.5px/1 "Golos Text",system-ui,sans-serif;background:#f2f4ef;padding:4px 7px;border-radius:7px;color:#14201b}
+  .x{background:none;border:0;color:#5c6a62;font-size:20px;cursor:pointer;line-height:1;padding:0 4px}
+  .bd{padding:0 14px 12px;display:flex;flex-direction:column;gap:10px}
+  .job{font-weight:700;font-size:15px;line-height:1.3}
+  .sub{color:#5c6a62;font-size:12.5px}
+  .tags{display:flex;flex-wrap:wrap;gap:5px}
+  .tag{font-size:11.5px;font-weight:650;padding:2px 8px;border-radius:7px;background:#f2f4ef;color:#14201b}
+  .tag.B{background:#dcebe3;color:#1d6b4f}.tag.A{background:#f6e7cf;color:#a85f00}.tag.bad{background:#f7ddd6;color:#c23b22}.tag.ok{background:#dcebe3;color:#1d6b4f}.tag.warn{background:#f6e7cf;color:#a85f00}
+  .box{border-radius:14px;background:#f2f4ef;padding:10px 12px;display:flex;flex-direction:column;gap:6px}
+  .box.warn{background:#f6e7cf}.box.bad{background:#f7ddd6}.box.info{background:#dde8f2}
+  .box h5{margin:0;font-size:12.5px}
+  ul.ck{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:3px;font-size:12.5px}
+  ul.ck li{display:grid;grid-template-columns:18px 1fr;gap:6px}
+  ul.ck i{font-style:normal;font-weight:800;text-align:center}
+  .k1{color:#1d6b4f}.k2{color:#a85f00}.k3{color:#c23b22}.k4{color:#5c6a62}
+  .tools{display:flex;flex-wrap:wrap;gap:4px}
+  .t{font-size:11.5px;padding:2px 8px;border-radius:8px;font-weight:600}
+  .t.s{background:#dcebe3;color:#1d6b4f}.t.b{background:#f6e7cf;color:#a85f00}.t.m{background:#f7ddd6;color:#c23b22}
+  .acts{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+  button.a{border:1.5px solid #d3d9d0;background:#fff;border-radius:11px;padding:8px 10px;font:600 12.5px/1.2 "Golos Text",system-ui,sans-serif;color:#14201b;cursor:pointer;text-align:left}
+  button.a:hover{border-color:#1d6b4f}
+  button.a.go{background:#1d6b4f;border-color:#1d6b4f;color:#fff}
+  button.a[disabled]{opacity:.55;cursor:default}
+  .out{display:flex;flex-direction:column;gap:6px}
+  .out textarea{min-height:170px;font:12.5px/1.5 "Golos Text",system-ui,sans-serif}
+  .qa{border-top:1px solid #e4e8e1;padding-top:6px}.qa b{display:block;font-size:11.5px;color:#5c6a62;font-weight:600}
+  label{display:block;font-size:11.5px;color:#5c6a62;margin:6px 0 3px}
+  input,select,textarea{width:100%;box-sizing:border-box;border:1.5px solid #d3d9d0;border-radius:10px;padding:7px 9px;font:inherit;color:inherit;background:#fff}
+  input:focus,select:focus,textarea:focus{outline:none;border-color:#1d6b4f;box-shadow:0 0 0 3px #dcebe3}
   textarea{resize:vertical;min-height:44px}
   .row{display:grid;grid-template-columns:1fr 1fr;gap:8px}
   .chips{display:flex;flex-wrap:wrap;gap:4px}
-  .chip{border:1px solid #cfd8e1;border-radius:12px;padding:2px 8px;font-size:11px;cursor:pointer;background:#fff;user-select:none}
-  .chip.on{background:#1d3b53;color:#fff;border-color:#1d3b53}
-  .score{display:flex;align-items:center;gap:10px;margin:4px 0 2px;padding:8px 10px;border-radius:8px;background:#eef3f7}
-  .score .n{font:700 22px/1 "Segoe UI",system-ui,sans-serif;font-variant-numeric:tabular-nums}
-  .tools{margin-top:6px;display:flex;flex-wrap:wrap;gap:4px}
-  .t{font-size:11px;padding:1px 7px;border-radius:10px}
-  .t.s{background:#dcefe3;color:#1d6b40}.t.b{background:#fbeccc;color:#7a5510}.t.m{background:#f7dcd9;color:#8f2f26}
-  .ft{display:flex;gap:8px;padding:10px 12px;border-top:1px solid #e3e9ef;position:sticky;bottom:0;background:#fbfcfd}
-  button.p{flex:1;background:#1f6fa8;color:#fff;border:0;border-radius:6px;padding:8px;font-weight:600;font-size:13px;line-height:1;cursor:pointer}
-  button.s{background:#fff;color:#8f2f26;border:1px solid #e0b8b3;border-radius:6px;padding:8px 10px;font:inherit;cursor:pointer}
-  button:focus-visible{outline:2px solid #2f7fb5;outline-offset:2px}
-  .note{font-size:11px;color:#5a6b7d;margin-top:6px}
-  .ap{margin:8px 0 2px;border:1px solid #d6dee6;border-radius:8px;padding:6px 8px;background:#fff}
-  .ap .v{font-weight:600;font-size:12.5px;margin-bottom:3px}
-  .ap ul{list-style:none;margin:0;padding:0;font-size:11.5px}
-  .ap li{display:flex;gap:6px;padding:1px 0}
-  .ap li i{font-style:normal;flex:none;width:14px;text-align:center}
-  .trk{display:inline-block;font-size:10.5px;font-weight:600;background:#efe6fb;color:#4b2a8a;border-radius:8px;padding:2px 7px;margin-left:6px;vertical-align:middle}
-  .badge{position:fixed;right:18px;bottom:18px;z-index:2147483645;display:flex;align-items:center;gap:8px;cursor:pointer;
-    background:#fbfcfd;color:#1c2733;border:1px solid #cfd8e1;border-radius:22px;padding:6px 12px 6px 6px;
-    box-shadow:0 6px 18px rgba(20,40,60,.18);font:600 13px/1 "Segoe UI",system-ui,sans-serif}
-  .badge:hover{border-color:#8fa9bf}
-  .badge .pc{color:#fff;border-radius:16px;padding:6px 9px;font-variant-numeric:tabular-nums}
-  .badge .hide{border:0;background:none;color:#8a96a3;font-size:15px;cursor:pointer;padding:0 0 0 2px;line-height:1}
-  .reasons{list-style:none;margin:8px 0 0;padding:0;font-size:12px}
+  .chip{border:1.5px solid #d3d9d0;border-radius:12px;padding:2px 8px;font-size:11.5px;cursor:pointer;background:#fff;user-select:none}
+  .chip.on{background:#14201b;color:#fff;border-color:#14201b}
+  .ft{display:flex;gap:8px;padding:10px 14px;border-top:1px solid #e4e8e1;position:sticky;bottom:0;background:#fbfcfa}
+  button.p{flex:1;background:#1d6b4f;color:#fff;border:0;border-radius:11px;padding:10px;font:600 13px/1 "Golos Text",system-ui,sans-serif;cursor:pointer}
+  button.s{background:#fff;color:#14201b;border:1.5px solid #d3d9d0;border-radius:11px;padding:9px 12px;font:600 12.5px/1 "Golos Text",system-ui,sans-serif;cursor:pointer}
+  button.s.red{color:#c23b22;border-color:#f7ddd6}
+  button:focus-visible{outline:2.5px solid #1d6b4f;outline-offset:2px}
+  .top{display:grid;grid-template-columns:1fr auto;gap:10px;align-items:start}
+  .vbox{text-align:right}.vbox .num{font-size:30px;font-weight:800;line-height:1;font-variant-numeric:tabular-nums;white-space:nowrap}.vbox .vl{font-size:11.5px;font-weight:700;max-width:120px}
+  ul.sc{background:#f2f4ef;border-radius:14px;padding:10px 12px;gap:5px}
+  ul.sc b{font-weight:700}
+  .tabs{display:flex;gap:2px;border-bottom:1.5px solid #e4e8e1;margin:0 -2px;overflow-x:auto}
+  .tabs button{flex:1;border:0;background:none;padding:7px 4px 8px;font:600 12px/1 "Golos Text",system-ui,sans-serif;color:#5c6a62;cursor:pointer;border-bottom:2.5px solid transparent;margin-bottom:-1.5px;white-space:nowrap}
+  .tabs button[aria-selected=true]{color:#1d6b4f;border-bottom-color:#1d6b4f}
+  .pane{display:flex;flex-direction:column;gap:8px}
+  .jd{white-space:pre-wrap;font-size:12px;max-height:260px;overflow:auto;background:#fff;border:1px solid #e4e8e1;border-radius:10px;padding:8px;margin-top:6px}
+  ul.hist{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:3px;font-size:12px}
+  ul.hist li{display:grid;grid-template-columns:52px 1fr auto;gap:6px;align-items:baseline}
+  ul.hist li.undone span{text-decoration:line-through;opacity:.6}
+  label.inl{display:flex;gap:6px;align-items:center;color:#14201b;font-size:12.5px}label.inl input{width:auto;margin:0}
+  button.a.red{color:#c23b22;border-color:#f7ddd6}
+  .pay{display:flex;flex-direction:column;gap:2px;font-size:13px}
+  ul.warn-list{background:#fbf3e6;border-radius:12px;padding:8px 10px}
+  .sec{border-top:1px solid #e4e8e1;padding-top:8px;display:flex;flex-direction:column;gap:6px}
+  .sec h4{margin:0;font-size:13px}
+  .chat{display:flex;flex-direction:column;gap:6px;max-height:300px;overflow:auto}
+  .chat:empty{display:none}
+  .msg-u,.msg-a{padding:7px 10px;border-radius:12px;font-size:12.5px;line-height:1.45;white-space:pre-wrap;max-width:90%}
+  .msg-u{align-self:flex-end;background:#14201b;color:#fff}.msg-a{align-self:flex-start;background:#f2f4ef}
+  .ask{display:flex;gap:6px}.ask input{flex:1;min-width:0}
+  textarea.letter{min-height:220px}
+  .jt .chips .chip{font-weight:600}
+  .tag.money{background:#14201b;color:#fff}
+  .jt{overflow-x:hidden}.bd,.pane,.box{min-width:0}.note,.sub,.box span,label.inl{overflow-wrap:anywhere}label.inl{flex-wrap:wrap}
+  .note{font-size:11.5px;color:#5c6a62}
+  a.lk{color:#1d6b4f;cursor:pointer;text-decoration:underline;text-underline-offset:2px}
+  details>summary{cursor:pointer;font-size:12.5px;font-weight:650;color:#5c6a62;list-style:none}
+  details>summary::-webkit-details-marker{display:none}
+  details>summary::before{content:"▸ "}details[open]>summary::before{content:"▾ "}
+  .reasons{list-style:none;margin:6px 0 0;padding:0;font-size:12px}
   .reasons li{display:flex;justify-content:space-between;gap:8px;padding:2px 0}
-  .reasons b{font-variant-numeric:tabular-nums;white-space:nowrap}
   .det{margin:4px 0 0;padding-left:16px;font-size:12px}
-  .det li{margin:2px 0}
-  h4{font-size:12px;color:#5a6b7d;margin:12px 0 4px;font-weight:600}
-  .toast{position:fixed;right:16px;bottom:16px;z-index:2147483647;background:#1d3b53;color:#fff;padding:10px 14px;border-radius:8px;
-    font:13px/1.4 "Segoe UI",system-ui,sans-serif;box-shadow:0 8px 24px rgba(0,0,0,.25);max-width:320px}
-  .toast a{color:#9fd3ff;cursor:pointer;text-decoration:underline;margin-left:6px}
+  .spin{display:inline-block;width:11px;height:11px;border-radius:50%;border:2px solid currentColor;border-right-color:transparent;animation:sp .7s linear infinite;vertical-align:-1px}
+  @keyframes sp{to{transform:rotate(360deg)}}
+  .badge{position:fixed;right:18px;bottom:18px;z-index:2147483645;display:flex;align-items:center;gap:8px;cursor:pointer;
+    background:#fbfcfa;color:#14201b;border:1px solid #d3d9d0;border-radius:22px;padding:6px 12px 6px 6px;
+    box-shadow:0 8px 22px rgba(10,24,18,.2);font:600 13px/1 "Golos Text","Segoe UI",system-ui,sans-serif}
+  .badge:hover{border-color:#1d6b4f}
+  .badge .pc{color:#fff;border-radius:16px;padding:6px 9px;font-variant-numeric:tabular-nums}
+  .badge .hide{border:0;background:none;color:#8a968f;font-size:15px;cursor:pointer;padding:0 0 0 2px;line-height:1}
+  .toast{position:fixed;right:16px;bottom:16px;z-index:2147483647;background:#14201b;color:#fbfcfa;padding:11px 14px;border-radius:12px;
+    font:13px/1.4 "Golos Text","Segoe UI",system-ui,sans-serif;box-shadow:0 10px 26px rgba(0,0,0,.25);max-width:330px}
+  .toast a{color:#a8e0c4;cursor:pointer;text-decoration:underline;margin-left:6px}
+  @media (prefers-reduced-motion:reduce){.spin{animation:none}}
   `;
 
   function ensureHost() {
@@ -332,10 +411,13 @@
     host.id = 'job-tracker-host';
     shadow = host.attachShadow({ mode: 'open' });
     if (globalThis.JT_I18n) JT_I18n.watch(shadow);
+    // English mode: Russian text in the panel (the chance of an invitation) becomes English
+    try { chrome.storage.local.get('profile', r => { if (((r && r.profile) || {}).lang !== 'ru' && globalThis.JT_EN) JT_EN.start(shadow); }); } catch (e) { /* context gone */ }
     shadow.innerHTML = `<style>${CSS}</style><div id="root"></div>`;
     document.documentElement.appendChild(host);
   }
   const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const send = msg => new Promise(res => { try { chrome.runtime.sendMessage(msg, r => res(r || {})); } catch (e) { res({ error: String(e) }); } });
 
   function toast(msg, linkText, onLink, ms = 4500) {
     ensureHost();
@@ -348,195 +430,306 @@
     setTimeout(() => t.remove(), ms);
   }
 
-  function scoreColor(n) { return n >= 70 ? '#23905a' : n >= 50 ? '#b47a12' : '#c0463b'; }
-  // Colour by verdict, not by the number: a 70% job you are ruled out of is red
-  const VCOL = { apply: '#23905a', tailor: '#2f7fb5', ask: '#b47a12', skip: '#c0463b', incomplete: '#7a8794' };
-  const vColor = c => (c && c.verdict ? VCOL[c.verdict] : scoreColor((c && c.score) || 0));
-  function verdictHtml(c, sub) {
-    const d = A.display ? A.display(c) : { text: c.score + '%', label: c.label, hint: '' };
-    const g = (c && c.gates) || { blocks: [], asks: [] };
-    const q = c && c.quality && !c.quality.ok ? c.quality.issues.filter(i => i.hard) : [];
-    const conf = c && c.verdict !== 'incomplete' && c.confidence ? { high: 'confident', medium: 'fairly sure', low: 'rough guess' }[c.confidence] : '';
-    return `<div class="score"><span class="n" style="color:${vColor(c)}">${esc(d.text)}</span><div><b style="color:${vColor(c)}">${esc(d.label)}</b>${conf ? ` <span class="note" style="margin:0">· ${conf}</span>` : ''}<div class="note" style="margin:0">${esc(sub || d.hint || '')}</div></div></div>
-      ${q.length || g.blocks.length || g.asks.length ? `<div class="ap"><ul>${q.map(i => `<li><i style="color:#7a8794">?</i><span>${esc(i.text)}</span></li>`).join('')}${g.blocks.map(b => `<li><i style="color:#c0463b">✕</i><span>${esc(b.text)}</span></li>`).join('')}${g.asks.map(b => `<li><i style="color:#b47a12">!</i><span>${esc(b.text)}</span></li>`).join('')}</ul></div>` : ''}`;
-  }
-
-  function showPanel(app, { isNew }) {
-    ensureHost();
-    const root = shadow.getElementById('root');
-    root.querySelector('.jt') && root.querySelector('.jt').remove();
-    const c = app.chance || { score: 0, label: '—', matched: [], basic: [], missing: [] };
-    const opt = (list, cur) => list.map(v => `<option ${v === cur ? 'selected' : ''}>${esc(v)}</option>`).join('');
-    const stOpt = A.STATUSES.map(s => `<option value="${s.id}" ${s.id === app.status ? 'selected' : ''}>${esc(s.label)}</option>`).join('');
-    const platforms = S.PLATFORMS.includes(app.platform) ? S.PLATFORMS : [app.platform].concat(S.PLATFORMS);
-    const box = document.createElement('div');
-    box.className = 'jt';
-    box.setAttribute('role', 'dialog');
-    box.setAttribute('aria-label', 'Application saved to Job Tracker');
-    box.innerHTML = `
-      <div class="hd"><span class="tk">${esc(app.ticket)}</span><b>${isNew ? 'Application saved' : 'Already in your tracker'}${app.track === 'intern' ? '<span class="trk">Internship</span>' : ''}</b><button class="x" title="Close" aria-label="Close">×</button></div>
-      <div class="bd">
-        ${verdictHtml(c)}
-        ${isNew && c.verdict === 'skip' ? `<div class="ap" style="border-color:#8f2f26;background:#fdf1f0"><div class="v" style="color:#8f2f26">This job was marked Skip</div><div style="font-size:12px">If you only opened the form, press <b>Undo</b>. If you sent it, write in Notes why it was worth it: it helps check whether the verdicts are right.</div></div>` : ''}
-        <div class="tools">${c.matched.map(t => `<span class="t s">${esc(t)}</span>`).join('')}${c.basic.map(t => `<span class="t b">${esc(t)}</span>`).join('')}${c.missing.map(t => `<span class="t m">${esc(t)}</span>`).join('')}</div>
-        ${placementHtml(app.placement, true)}
-        ${atsHtml(app.atsMatch)}
-        <label>Application type</label><select id="track"><option value="job" ${app.track !== 'intern' ? 'selected' : ''}>Job</option><option value="intern" ${app.track === 'intern' ? 'selected' : ''}>Internship / placement</option></select>
-        <label>Job title</label><input id="title" value="${esc(app.title)}">
-        <div class="row"><div><label>Company</label><input id="company" value="${esc(app.company)}"></div>
-          <div><label>Location</label><input id="location" value="${esc(app.location)}"></div></div>
-        <div class="row"><div><label>Source</label><select id="platform">${opt(platforms, app.platform)}</select></div>
-          <div><label>Status</label><select id="status">${stOpt}</select></div></div>
-        ${I ? `<div class="row"><div><label>How you applied</label><select id="method">${I.METHODS.map(m => `<option value="${m.id}" ${m.id === ((app.apply && app.apply.method) || 'unknown') ? 'selected' : ''}>${esc(m.label)}</option>`).join('')}</select></div>
-          <div><label>Cover letter</label><select id="cover">${I.COVERS.map(m => `<option value="${m.id}" ${m.id === ((app.apply && app.apply.cover) || 'unknown') ? 'selected' : ''}>${esc(m.label)}</option>`).join('')}</select></div></div>
-        <div class="note">${esc(postingLine(app))}</div>` : ''}
-        <label style="display:flex;gap:6px;align-items:center;font-weight:400"><input type="checkbox" id="cvTailored" style="width:auto;margin:0" ${app.apply && app.apply.cvTailored ? 'checked' : ''}> I changed my CV for this job</label>
-        <label>Role type</label><select id="category">${opt(A.CATEGORY_NAMES, app.category)}</select>
-        <label>Work type</label><div class="chips" id="wt">${A.WORK_TYPES.map(w => `<span class="chip ${app.workTypes.includes(w) ? 'on' : ''}" data-v="${esc(w)}" role="checkbox" tabindex="0" aria-checked="${app.workTypes.includes(w)}">${esc(w)}</span>`).join('')}</div>
-        <label>Salary</label><input id="salaryText" value="${esc(app.salaryText)}" placeholder="Not listed. Add it if you find out">
-        ${(app.benefits || []).length ? `<label>Benefits</label><ul class="det">${app.benefits.slice(0, 8).map(b => `<li>${esc(b)}</li>`).join('')}</ul>` : ''}
-        <label>Notes (key points from the ad; add your own)</label><textarea id="notes" rows="6" placeholder="Recruiter contact, what to prepare…">${esc(app.notes)}</textarea>
-        <div class="note">Check the fields: job sites change their layout, so something may be off. The full description and key details are in the dashboard.</div>
-      </div>
-      <div class="ft"><button class="p" id="save">Save changes</button><button class="s" id="undo">${isNew ? 'Undo' : 'Delete'}</button></div>`;
-    root.appendChild(box);
-    const $ = id => box.querySelector('#' + id);
-    box.querySelector('.x').onclick = () => box.remove();
-    box.querySelectorAll('.chip').forEach(ch => {
-      const toggle = () => { ch.classList.toggle('on'); ch.setAttribute('aria-checked', ch.classList.contains('on')); };
-      ch.onclick = toggle;
-      ch.onkeydown = e => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); toggle(); } };
-    });
-    $('save').onclick = async () => {
-      const salaryText = $('salaryText').value.trim();
-      const track = $('track').value;
-      let re = {};
-      if (track !== (app.track || 'job')) {
-        const an = A.analyze({ ...app, title: $('title').value.trim(), location: $('location').value.trim(), track, category: '' }, await S.getProfile());
-        re = { chance: an.chance, placement: an.placement, tools: an.chance.tools };
-      }
-      await S.updateApp(app.id, { track, ...re,
-        title: $('title').value.trim(), company: $('company').value.trim(), location: $('location').value.trim(),
-        platform: $('platform').value, status: $('status').value, category: $('category').value,
-        workTypes: [...box.querySelectorAll('.chip.on')].map(x => x.dataset.v),
-        salaryText, salary: A.parseSalary(salaryText) || (salaryText ? { text: salaryText } : null),
-        notes: $('notes').value,
-        ...(I ? { apply: { ...(app.apply || {}), method: $('method').value, cover: $('cover').value, cvTailored: $('cvTailored').checked } } : { apply: { ...(app.apply || {}), cvTailored: $('cvTailored').checked } }),
-      });
-      box.remove();
-      toast('Saved', 'Open dashboard', openDashboard, 3000);
-    };
-    $('undo').onclick = async () => {
-      await S.deleteApp(app.id);
-      box.remove();
-      toast('Removed from your tracker', null, null, 2500);
-    };
-  }
-
-  function openDashboard() { chrome.runtime.sendMessage({ type: 'openDashboard' }); }
-  function postingLine(app) {
-    const p = app.posting || {}, out = [];
-    if (p.daysAgo != null) out.push((p.reposted ? 'Reposted ' : 'Ad posted ') + (p.daysAgo === 0 ? 'today' : p.daysAgo + ' day' + (p.daysAgo === 1 ? '' : 's') + ' ago'));
-    if (p.applicants != null) out.push(p.applicantsText || p.applicants + ' applicants');
-    if (app.apply && app.apply.cv) out.push('CV: ' + app.apply.cv);
-    return out.length ? out.join(' · ') : 'Ad age and applicant count not shown on this page';
-  }
-
-  // ---------- Fit before applying ----------
-  const reasonsHtml = c => `<ul class="reasons">${(c.reasons || []).map(r => `<li><span>${esc(r.text)}</span><b style="color:${r.delta == null ? '#5a6b7d' : r.delta > 0 ? '#23905a' : r.delta < 0 ? '#c0463b' : '#5a6b7d'}">${r.delta == null ? 'base' : r.delta > 0 ? '+' + r.delta : r.delta === 0 ? 'tip' : r.delta}</b></li>`).join('')}</ul>`;
-  const toolsHtml = c => `<div class="tools">${c.matched.map(t => `<span class="t s">${esc(t)}</span>`).join('')}${c.basic.map(t => `<span class="t b">${esc(t)}</span>`).join('')}${c.missing.map(t => `<span class="t m">${esc(t)}</span>`).join('')}</div>`;
-
-  const PL_ICON = { ok: ['✓', '#23905a'], warn: ['!', '#b47a12'], fail: ['✕', '#c0463b'], unknown: ['?', '#7a8794'], info: ['i', '#1f6fa8'] };
-  const PL_HEAD = { ok: ['Fits your placement rules', '#1d6b40'], warn: ['Placement rules: check with the employer', '#7a5510'], unknown: ['Placement rules: the ad does not say, ask', '#5a6b7d'], fail: ['Breaks your placement rules', '#8f2f26'] };
+  // Colour by verdict, not by the number: a job you are ruled out of is red whatever its score
+  const VCOL = { apply: '#1d6b4f', tailor: '#1d6b4f', ask: '#a85f00', skip: '#c23b22', incomplete: '#5c6a62' };
+  const vColor = c => (c && c.verdict ? VCOL[c.verdict] : '#5c6a62');
+  const VLABEL = { apply: ['Apply', 'Подавай'], tailor: ['Tailor the CV and apply', 'Подгони CV и подавай'], ask: ['Check first', 'Сначала уточни'], skip: ['Better not to apply', 'Лучше не подавать'], incomplete: ['Not enough data', 'Мало данных'] };
+  const toolsHtml = c => `<div class="tools">${(c.matched || []).map(t => `<span class="t s">${esc(t)}</span>`).join('')}${(c.basic || []).map(t => `<span class="t b">${esc(t)}</span>`).join('')}${(c.missing || []).map(t => `<span class="t m">${esc(t)}</span>`).join('')}</div>`;
+  const reasonsHtml = c => `<ul class="reasons">${(c.reasons || []).map(r => `<li><span>${esc(r.text)}</span><b style="color:${r.delta == null ? '#5c6a62' : r.delta > 0 ? '#1d6b4f' : r.delta < 0 ? '#c23b22' : '#5c6a62'}">${r.delta == null ? 'base' : r.delta > 0 ? '+' + r.delta : r.delta === 0 ? 'tip' : r.delta}</b></li>`).join('')}</ul>`;
+  const PL_ICON = { ok: ['✓', 'k1'], warn: ['!', 'k2'], fail: ['✕', 'k3'], unknown: ['?', 'k4'], info: ['i', 'k4'] };
+  const PL_HEAD = { ok: 'Fits your placement rules', warn: 'Placement rules: check with the employer', unknown: 'Placement rules: the ad does not say, ask', fail: 'Breaks your placement rules' };
   const placementHtml = (pl, compact) => {
     if (!pl) return '';
     const items = compact ? pl.items.filter(i => i.state !== 'ok') : pl.items;
-    return `<div class="ap"><div class="v" style="color:${PL_HEAD[pl.verdict][1]}">${PL_HEAD[pl.verdict][0]}</div><ul>${items.map(i => `<li title="${esc(i.label)}"><i style="color:${PL_ICON[i.state][1]}">${PL_ICON[i.state][0]}</i><span><b>${esc(i.label.replace(/\s*\(.*\)/, ''))}:</b> ${esc(i.text)}</span></li>`).join('')}</ul></div>`;
+    return `<div class="box ${pl.verdict === 'fail' ? 'bad' : pl.verdict === 'ok' ? '' : 'warn'}"><h5>${PL_HEAD[pl.verdict]}</h5><ul class="ck">${items.map(i => `<li><i class="${PL_ICON[i.state][1]}">${PL_ICON[i.state][0]}</i><span><b>${esc(i.label.replace(/\s*\(.*\)/, ''))}:</b> ${esc(i.text)}</span></li>`).join('')}</ul></div>`;
   };
-  const atsHtml = m => m ? `<div class="note" style="margin-top:6px"><b>ATS match with your CV: ${m.score}%</b>${m.addable.length ? `. You have these but your CV doesn't say so: ${m.addable.map(esc).join(', ')}` : ''}${m.missing.length ? `. Not in your CV or skills: ${m.missing.slice(0, 5).map(esc).join(', ')}` : ''}</div>` : '';
   const plMark = pl => pl ? ({ ok: ' · rules ✓', warn: ' · rules !', unknown: ' · rules ?', fail: ' · rules ✕' })[pl.verdict] : '';
 
+  // ---------- The panel for a job (3.15): one compact scroll, as before 3.11, with the AI at work ----------
+  // Top to bottom: the job and the verdict, the facts (pay, hours, office, ad age, applicants), what to ask for pay,
+  // warnings, why the score, the requirements AI read, the tools, then for a saved application its fields;
+  // at the bottom the actions (cover letter, CV, form answers, tonight's session) and a chat about this job.
+  const EVK = { work: ['✓', 'k1'], lab: ['✓', 'k1'], similar: ['~', 'k2'], none: ['✕', 'k3'], check: ['?', 'k2'] };
+  const aiCache = {}, coCache = {}, chats = {};
+  const ST_RU = { applied: 'Отправлен', screening: 'Скрининг', test: 'Тестовое', interview1: 'Интервью 1', interview2: 'Интервью 2', interview3: 'Интервью 3', offer: 'Оффер', accepted: 'Оффер принят', declined: 'Оффер отклонён', rejected: 'Отказ', noresponse: 'Нет ответа', withdrawn: 'Отозван' };
+  const stLabel = id => (L('x', 'ru') === 'ru' && ST_RU[id]) || A.statusLabel(id);
+  function jobOf(rec) { return { title: rec.title, company: rec.company, location: rec.location, url: rec.url || location.href, platform: rec.platform, description: rec.description, salaryText: rec.salaryText }; }
+  const fmtDay = iso => { const d = new Date(iso); return isNaN(d) ? '' : d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }); };
+  const WHY = { ref: 'same job reference', text: 'same ad text', title: 'same title and company' };
+  // 'Over 100 applicants' is stored as 101 so it sorts above 100; it reads as the site wrote it
+  const apText = p => { const over = /over|more than|\+/i.test(p.applicantsText || ''); const n = over ? (String(p.applicantsText).match(/\d[\d,]*/) || [p.applicants])[0] : p.applicants; return L(p.applicantsText || n + ' applicants', (over ? 'больше ' : '') + n + ' откликов'); };
+  function officeOf(rec, r) {
+    const M = globalThis.JT_Market, wt = rec.workTypes || [];
+    let od = r && r.officeDays != null ? r.officeDays : M ? M.officeDays(rec.description) : null;
+    if (od === 0 && wt.includes('Hybrid')) od = null;
+    return od;
+  }
+  const marketOf = (rec, r) => (r && r.market) || (globalThis.JT_Market ? JT_Market.marketOf(rec) : 'B');
+  // One number everywhere: requirements met (AI or the ad's sections); the skills score when there is none or the job is ruled out
+  const mainNum = (rec, r) => { const c = rec.chance || {}; const f = r && r.fit && r.fit.score != null && (r.fit.essential.length + r.fit.desirable.length) ? r.fit.score : r && r.fit ? null : rec.fitPrecise && rec.fitPrecise.score != null ? rec.fitPrecise.score : null; return f != null && c.verdict !== 'skip' ? f + '%' : (A.display ? A.display(c).text : (c.score || 0) + '%'); };
+  let profileCache = null;
+
+  // ----- the facts that decide most things -----
+  function factsHtml(rec, r) {
+    const wt = rec.workTypes || [], p = rec.posting || {}, od = officeOf(rec, r), mk = marketOf(rec, r);
+    const WT = { 'Full-time': 'Full-time', 'Part-time': 'Part-time', Permanent: L('Permanent', 'Постоянная'), Contract: L('Contract', 'Контракт'), Temporary: L('Temporary', 'Временная'), Remote: L('Remote', 'Удалённо'), Hybrid: L('Hybrid', 'Гибрид'), 'On-site': L('On-site', 'В офисе') };
+    const chips = [];
+    chips.push(rec.salaryText ? `<span class="tag money">${esc(rec.salaryText)}</span>` : `<span class="tag warn">${L('Pay not stated', 'Зарплата не указана')}</span>`);
+    chips.push(`<span class="tag ${mk}">${mk === 'A' ? L('Market A · full-time', 'Рынок А · full-time') : L('Market B · with study', 'Рынок Б · с учёбой')}</span>`);
+    wt.filter(w => WT[w] && !/Full-time|Part-time/.test(w)).forEach(w => chips.push(`<span class="tag">${esc(WT[w])}${w === 'Hybrid' && od ? ` · ${L(`office ${od} d/wk`, `офис ${od} дн/нед`)}` : ''}</span>`));
+    if (od != null && !wt.includes('Hybrid')) chips.push(`<span class="tag ${mk === 'B' && od >= 4 ? 'bad' : ''}">${od === 0 ? L('Remote', 'Удалённо') : L(`office ${od} d/wk`, `офис ${od} дн/нед`)}</span>`);
+    if (p.daysAgo != null) chips.push(`<span class="tag ${p.daysAgo > 21 ? 'warn' : ''}">${p.reposted ? L('reposted ', 'переопубл. ') : ''}${p.daysAgo === 0 ? L('today', 'сегодня') : p.daysAgo + L(' d ago', ' дн. назад')}</span>`);
+    if (p.applicants != null) chips.push(`<span class="tag ${p.applicants > 100 ? 'warn' : ''}">${esc(apText(p))}</span>`);
+    return `<div class="tags">${chips.join('')}</div>`;
+  }
+  // ----- pay: what the ad says, an estimate when it says nothing, and the figure to name -----
+  function payHtml(r) {
+    const pay = r && r.pay;
+    if (!pay) return r ? '' : `<div class="note"><span class="spin"></span> ${L('Working out the pay…', 'Считаю зарплату…')}</div>`;
+    const est = [pay.ai ? `${L('AI estimate', 'оценка AI')} ${esc(pay.ai)}` : '', pay.similar ? `${L('similar saved jobs', 'похожие вакансии')} ${esc(pay.similar.text)} (${pay.similar.n})` : ''].filter(Boolean).join(' · ');
+    const WHYRU = { 'top end of the advertised range': 'верх вилки из вакансии', 'the advertised pay': 'зарплата из вакансии', 'similar jobs you saved and the AI estimate': 'по похожим вакансиям и оценке AI', 'similar jobs you saved': 'по похожим вакансиям', 'the AI estimate': 'по оценке AI', 'your salary expectation in Settings': 'твои ожидания из настроек' };
+    const askTxt = pay.ask ? String(pay.ask.text).replace(' an hour', L(' an hour', ' в час')).replace(' a year pro rata', L(' a year pro rata', ' в год пропорционально')) : '';
+    const why = pay.ask && pay.ask.why ? L(pay.ask.why, WHYRU[pay.ask.why] || pay.ask.why) : '';
+    return `<div class="pay">${!pay.ad && est ? `<div class="note">${L('Not in the ad', 'В вакансии нет')} · ${est}</div>` : ''}${pay.ask ? `<div><b>${L('Ask for', 'Называть')}: ${esc(askTxt)}</b>${why ? ` <span class="note">· ${esc(why)}</span>` : ''}</div>` : ''}</div>`;
+  }
+  // ----- warnings: blocks, questions, an agency or job board, an old ad, applied before -----
+  function warningsHtml(rec, r, app, elsewhere) {
+    const c = rec.chance || {}, g = c.gates || { blocks: [], asks: [] }, M = globalThis.JT_Market, out = [];
+    if (elsewhere) out.push(['k2', '!', L(`Already applied via ${esc(app.platform || 'another site')} (${esc(app.ticket || '')}${app.appliedAt ? ', ' + esc(fmtDay(app.appliedAt)) : ''}): same recruiter twice is a bad look`, `Уже откликался через ${esc(app.platform || 'другой сайт')} (${esc(app.ticket || '')}${app.appliedAt ? ', ' + esc(fmtDay(app.appliedAt)) : ''})`)]);
+    g.blocks.forEach(b => out.push(['k3', '✕', esc(b.text)]));
+    g.asks.forEach(b => out.push(['k2', '?', esc(b.text)]));
+    const br = (r && r.broker) || (M && M.broker ? M.broker(rec.company, rec.description) : null);
+    if (br === 'board') out.push(['k2', '!', L(`Posted by a job board (${esc(rec.company)}): the employer is hidden`, `Размещено площадкой (${esc(rec.company)}): работодатель скрыт`) + (r && r.employer ? ` → <b>${esc(r.employer)}</b>` : '')]);
+    else if (br === 'agency' || (r && r.agency)) out.push(['k2', '!', L('Recruitment agency', 'Кадровое агентство') + (r && r.employer ? ` → ${L('the employer looks like', 'похоже, работодатель —')} <b>${esc(r.employer)}</b>` : '') + `. ${L('Apply on the employer’s own site if you can.', 'Если можешь, откликнись у работодателя напрямую.')}`]);
+    const mk = marketOf(rec, r);
+    if (mk === 'A' && M) { const w = M.worthLeave({ ...rec, salary: rec.salary }, profileCache || {}); if (!w.ok) out.push(['k2', '!', L('Full-time and not worth a study break: ', 'Full-time и не стоит академа: ') + [!w.known && L('not a known company', 'не известная компания'), !w.pay && L(`pay under £${Math.round(w.min / 1000)}k`, `зарплата < £${Math.round(w.min / 1000)}k`), !w.growth && L('no growth path', 'нет роста')].filter(Boolean).join(', ')]); }
+    const q = c.quality && !c.quality.ok ? c.quality.issues.filter(i => i.hard) : [];
+    q.forEach(i => out.push(['k4', '?', esc(i.text)]));
+    return out.length ? `<ul class="ck warn-list">${out.map(([k, i, t]) => `<li><i class="${k}">${i}</i><span>${t}</span></li>`).join('')}</ul>` : '';
+  }
+  // ----- the requirements AI read, compact -----
+  function reqHtml(r) {
+    if (!r) return `<div class="note"><span class="spin"></span> ${L('AI is reading the requirements…', 'AI читает требования…')}</div>`;
+    if (r.error && !r.fit) return `<div class="note">AI: ${esc(r.error)}</div>`;
+    const f = r.fit;
+    if (!(f.essential.length + f.desirable.length)) return `<div class="note">${L('The ad has no list of requirements: the score is the skills match.', 'В вакансии нет списка требований: оценка — по навыкам.')}</div>`;
+    const line = q => { const k = EVK[q.check && q.level !== 'work' && q.level !== 'none' ? 'check' : q.level] || EVK.check; const note = [q.level === 'lab' ? L('home lab', 'лаборатория') : q.level === 'similar' ? L('similar tool', 'похожий инструмент') : '', q.note].filter(Boolean).join(' · '); return `<li><i class="${k[1]}">${k[0]}</i><span>${esc(q.text)}${note ? ` <span class="note">· ${esc(note)}</span>` : ''}</span></li>`; };
+    return `<details ${f.essential.length <= 6 ? 'open' : ''}><summary>${r.source === 'ai' ? L('Requirements (read by AI)', 'Требования (прочитал AI)') : L('Requirements', 'Требования')}: ${f.essOk}/${f.essential.length} ${L('essential', 'обязательных')}${f.desirable.length ? `, ${f.desOk}/${f.desirable.length} ${L('desirable', 'желательных')}` : ''}</summary>
+      <ul class="ck" style="margin-top:4px">${f.essential.map(line).join('')}${f.desirable.map(q => line(q).replace('<span>', `<span><span class="note">${L('desirable', 'желательно')}:</span> `)).join('')}</ul>
+      ${!r.hasKey ? `<div class="note">${L('With a free AI key the requirements are read precisely:', 'С бесплатным ключом AI требования читаются точнее:')} <a class="lk" data-act="settings">${L('Settings → AI', 'Настройки → AI')}</a></div>` : ''}</details>`;
+  }
+  // ----- a saved application: its fields, compact (the old panel) -----
+  function historyHtml(app) {
+    const h = (app.history || []).slice().reverse();
+    if (!h.length) return '';
+    const NAMES = { followUps: L('follow-up', 'фоллоуап'), outcome: L('outcome', 'итог'), closed: L('closed', 'закрыт'), nextDate: L('next step date', 'дата след. шага'), contactChannel: L('contact', 'контакт'), noChannel: L('no contact', 'некуда писать'), snoozeUntil: L('snoozed', 'отложено') };
+    return `<details><summary>${L('History', 'История')} (${h.length})</summary><ul class="hist">${h.slice(0, 12).map(e => {
+      const what = e.status ? (e.from ? `${esc(stLabel(e.from))} → ` : '') + `<b>${esc(stLabel(e.status))}</b>` : (e.fields || [e.type]).map(f => NAMES[f] || f).join(', ');
+      return `<li class="${e.undone ? 'undone' : ''}"><span class="note">${esc(fmtDay(e.at))}</span><span>${what}</span>${!e.undone && e.prev ? `<a class="lk" data-undo="${esc(e.id)}">${L('undo', 'отменить')}</a>` : e.undone ? `<span class="note">${L('undone', 'отменено')}</span>` : '<span></span>'}</li>`;
+    }).join('')}</ul></details>`;
+  }
+  function appFormHtml(app, isNew) {
+    const opt = (list, cur) => list.map(v => `<option ${v === cur ? 'selected' : ''}>${esc(v)}</option>`).join('');
+    const platforms = S.PLATFORMS.includes(app.platform) ? S.PLATFORMS : [app.platform].concat(S.PLATFORMS);
+    const c = app.chance || {};
+    return `<div class="sec">
+      ${isNew && c.verdict === 'skip' ? `<div class="box bad"><span>${L('This job was marked “better not to apply”. Only opened the form? Press “I did not apply”.', 'Эта вакансия помечена «лучше не подавать». Только открыл форму — нажми «Я не подавался».')}</span></div>` : ''}
+      <div class="row"><div><label>${L('Status', 'Статус')}</label><select id="status">${A.STATUSES.map(s => `<option value="${s.id}" ${s.id === app.status ? 'selected' : ''}>${esc(stLabel(s.id))}</option>`).join('')}</select></div>
+        <div><label>${L('Salary', 'Зарплата')}</label><input id="salaryText" value="${esc(app.salaryText || '')}" placeholder="${L('e.g. £24,000', 'напр. £24,000')}"></div></div>
+      ${I ? `<div class="row"><div><label>${L('How you applied', 'Как откликнулся')}</label><select id="method">${I.METHODS.map(m => `<option value="${m.id}" ${m.id === ((app.apply && app.apply.method) || 'unknown') ? 'selected' : ''}>${esc(m.label)}</option>`).join('')}</select></div>
+        <div><label>${L('Cover letter', 'Письмо')}</label><select id="cover">${I.COVERS.map(m => `<option value="${m.id}" ${m.id === ((app.apply && app.apply.cover) || 'unknown') ? 'selected' : ''}>${esc(m.label)}</option>`).join('')}</select></div></div>` : ''}
+      <label class="inl"><input type="checkbox" id="cvTailored" ${app.apply && app.apply.cvTailored ? 'checked' : ''}> ${L('CV tailored for this job', 'CV адаптировано под вакансию')}${app.apply && app.apply.cv ? ` <span class="note">· ${esc(app.apply.cv)}</span>` : ''}</label>
+      <label>${L('Notes', 'Заметки')}</label><textarea id="notes" rows="2" placeholder="${L('Recruiter, what to prepare…', 'Рекрутер, что подготовить…')}">${esc(app.notes || '')}</textarea>
+      <details><summary>${L('Edit job details', 'Изменить данные вакансии')}</summary>
+        <label>${L('Job title', 'Должность')}</label><input id="title" value="${esc(app.title || '')}">
+        <div class="row"><div><label>${L('Company', 'Компания')}</label><input id="company" value="${esc(app.company || '')}"></div><div><label>${L('Location', 'Место')}</label><input id="location" value="${esc(app.location || '')}"></div></div>
+        <div class="row"><div><label>${L('Source', 'Источник')}</label><select id="platform">${opt(platforms, app.platform)}</select></div><div><label>${L('Role type', 'Тип роли')}</label><select id="category">${opt(A.CATEGORY_NAMES, app.category)}</select></div></div>
+        <label>${L('Work type', 'Тип работы')}</label><div class="chips" id="wt">${A.WORK_TYPES.map(w => `<span class="chip ${(app.workTypes || []).includes(w) ? 'on' : ''}" data-v="${esc(w)}" role="checkbox" tabindex="0" aria-checked="${(app.workTypes || []).includes(w)}">${esc(w)}</span>`).join('')}</div>
+        <label>${L('Application type', 'Тип заявки')}</label><select id="track"><option value="job" ${app.track !== 'intern' ? 'selected' : ''}>Job</option><option value="intern" ${app.track === 'intern' ? 'selected' : ''}>Internship / placement</option></select>
+      </details>
+      ${historyHtml(app)}
+      <div class="acts"><button class="a go" id="save">${L('Save', 'Сохранить')}</button><button class="a red" id="undo">${L('I did not apply — remove', 'Я не подавался — убрать')}</button></div>
+    </div>`;
+  }
+  // ----- actions and the chat -----
+  function actionsHtml(app) {
+    return `<div class="acts">
+        <button class="a go" data-act="letter">${L('Cover letter', 'Письмо')}</button>
+        <button class="a" data-act="tailor">${L('CV for this job', 'CV под вакансию')}</button>
+        <button class="a" data-act="answers">${L('Form answers', 'Ответы для анкеты')}</button>
+        ${app ? `<button class="a" data-act="dash">${L('Open in the dashboard', 'Открыть в трекере')}</button>` : `<button class="a" data-act="later">${L('For tonight', 'В сессию на вечер')}</button>`}
+      </div>
+      ${app ? '' : `<a class="lk note" data-act="applied">${L('Applied another way? Save it as applied', 'Откликнулся иначе? Сохранить как отклик')}</a>`}
+      <div class="out" data-out></div>`;
+  }
+  function chatHtml(key, hasKey) {
+    const msgs = chats[key] || [];
+    const sugg = [L('Should I apply?', 'Стоит ли подавать?'), L('What should I ask for pay?', 'Какую зарплату называть?'), L('What am I missing?', 'Чего мне не хватает?'), L('Likely interview questions', 'Вопросы на интервью')];
+    return `<div class="sec chat-sec"><h4>${L('Ask about this job', 'Спроси про вакансию')}</h4>
+      ${hasKey === false ? `<div class="note">${L('Needs a free AI key:', 'Нужен бесплатный ключ AI:')} <a class="lk" data-act="settings">${L('Settings → AI', 'Настройки → AI')}</a></div>` : `
+      <div class="chat" data-chat>${msgs.map(m => `<div class="msg-${m.role === 'user' ? 'u' : 'a'}">${esc(m.content)}</div>`).join('')}</div>
+      ${msgs.length ? '' : `<div class="chips">${sugg.map(q => `<span class="chip" data-q="${esc(q)}">${esc(q)}</span>`).join('')}</div>`}
+      <div class="ask"><input id="askQ" placeholder="${L('Your question…', 'Твой вопрос…')}"><button class="s" id="askGo">${L('Ask', 'Спросить')}</button></div>`}
+    </div>`;
+  }
+
+  async function showJob(rec, app, { isNew = false, elsewhere = null } = {}) {
+    ensureHost();
+    const root = shadow.getElementById('root');
+    root.querySelector('.jt') && root.querySelector('.jt').remove();
+    try { profileCache = await S.getProfile(); } catch (e) { /* works without it */ }
+    const key = rec.url + '|' + (rec.description || '').length;
+    let r = aiCache[key] || null;
+    const c = rec.chance || {};
+    const box = document.createElement('div');
+    box.className = 'jt';
+    box.setAttribute('role', 'dialog');
+    box.setAttribute('aria-label', 'Job Tracker');
+    const d0 = A.display ? A.display(c) : { text: (c.score || 0) + '%', label: c.label };
+    const conf = c.verdict !== 'incomplete' && c.confidence ? { high: L('confident', 'уверенно'), medium: L('fairly sure', 'довольно уверенно'), low: L('rough guess', 'приблизительно') }[c.confidence] : '';
+    const draw = () => {
+      const head = app ? `<span class="tk">${esc(app.ticket || '')}</span><b>${isNew ? L('Application saved', 'Отклик сохранён') : esc(stLabel(app.status))}${elsewhere ? ' · ' + L('via ', 'через ') + esc(app.platform || '') : ''}</b>` : `<b>${L('Before you apply', 'Перед откликом')}</b>`;
+      const chance = r && r.chance ? `${L('Chance of an invitation', 'Шанс приглашения')}: <b>${esc(r.chance.main)}</b>${r.chance.sub ? ` · ${esc(r.chance.sub)}` : ''}` : '';
+      box.innerHTML = `
+        <div class="hd"><span class="lg" aria-hidden="true"></span>${head}<button class="x" aria-label="Close">×</button></div>
+        <div class="bd">
+          <div class="top"><div><div class="job">${esc(rec.title || '')}${rec.track === 'intern' ? ' · internship' : ''}</div><div class="sub">${esc([rec.company, rec.location, rec.platform].filter(Boolean).join(' · '))}</div></div>
+            <div class="vbox" style="color:${vColor(c)}"><div class="num">${esc(mainNum(rec, r))}</div><div class="vl">${esc(VLABEL[c.verdict] ? L(...VLABEL[c.verdict]) : d0.label || '')}</div>${conf ? `<div class="note">${esc(conf)}</div>` : ''}</div></div>
+          ${factsHtml(rec, r)}
+          ${payHtml(r)}
+          ${chance ? `<div class="note">${chance}</div>` : ''}
+          ${warningsHtml(rec, r, app, elsewhere)}
+          ${reqHtml(r)}
+          <details><summary>${L('Why the skills score is', 'Почему по навыкам')} ${c.score != null ? c.score + '%' : ''}</summary>${reasonsHtml(c)}</details>
+          ${(c.tools || []).length ? `${toolsHtml(c)}${(c.missing || []).length ? `<div class="note">${L('Worth preparing', 'Подтянуть')}: ${c.missing.map(esc).join(', ')}</div>` : ''}` : ''}
+          ${rec.placement ? placementHtml(rec.placement, true) : ''}
+          ${(rec.benefits || []).length || (rec.details || []).length ? `<details><summary>${L('Benefits and key details', 'Бенефиты и детали')}</summary>${(rec.benefits || []).length ? `<ul class="det">${rec.benefits.slice(0, 8).map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}${(rec.details || []).length ? `<ul class="det">${rec.details.slice(0, 8).map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}</details>` : ''}
+          ${app ? appFormHtml(app, isNew) : ''}
+          ${actionsHtml(app)}
+          ${chatHtml(key, r ? r.hasKey : undefined)}
+          <div class="note"><a class="lk" id="wrong">${L('Wrong verdict?', 'Неверная оценка?')}</a></div>
+          <div id="fb" hidden><select id="fbV"><option value="apply">Apply</option><option value="tailor">Tailor CV</option><option value="ask">Check first</option><option value="skip">Skip</option><option value="notjob">Not a job / not IT</option></select><input id="fbN" placeholder="${L('Why (optional)', 'Почему (необязательно)')}" style="margin-top:6px"><button class="s" id="fbSave" style="margin-top:6px">${L('Save', 'Сохранить')}</button></div>
+        </div>
+        <div class="ft"><button class="s" id="close">${L('Close', 'Закрыть')}</button><button class="s" id="hide">${L('Hide on this page', 'Скрыть на странице')}</button></div>`;
+      bind();
+    };
+    const keepOut = () => { const o = box.querySelector('[data-out]'); return o ? o.innerHTML : ''; };
+    const redraw = () => { const out = keepOut(), st = box.scrollTop; draw(); const o = box.querySelector('[data-out]'); if (o && out) { o.innerHTML = out; bindOut(o); } box.scrollTop = st; };
+
+    const copyBtn = ta => { const b = document.createElement('button'); b.className = 's'; b.textContent = L('Copy', 'Копировать'); b.onclick = async () => { try { await navigator.clipboard.writeText(ta.value); b.textContent = L('Copied', 'Скопировано'); } catch (e) { ta.select(); } }; return b; };
+    const bindOut = o => { o.querySelectorAll('textarea').forEach(ta => { if (!ta.nextElementSibling || ta.nextElementSibling.tagName !== 'BUTTON') ta.after(copyBtn(ta)); }); const lg = o.querySelector('#letterGo'); if (lg) lg.onclick = () => act('letterWrite'); };
+    const ask = async q => {
+      q = String(q || '').trim(); if (!q) return;
+      const msgs = chats[key] = (chats[key] || []).concat([{ role: 'user', content: q }]);
+      redraw();
+      const log = box.querySelector('[data-chat]'); if (log) { log.insertAdjacentHTML('beforeend', `<div class="msg-a"><span class="spin"></span></div>`); log.scrollIntoView({ block: 'nearest' }); }
+      const res = await send({ type: 'aiJobChat', job: jobOf(rec), msgs: msgs.slice(-8), analysis: r ? { fit: r.fit && { essOk: r.fit.essOk, ess: r.fit.essential.length, desOk: r.fit.desOk, des: r.fit.desirable.length, gaps: (r.fit.gaps || []).map(g => g.text || g).slice(0, 6) }, chance: r.chance && r.chance.main, market: r.market, pay: r.pay && r.pay.ask && r.pay.ask.text, payEstimate: r.pay && r.pay.ai, verdict: c.verdict } : null });
+      chats[key].push({ role: 'assistant', content: res.error ? '⚠ ' + (res.error === 'no-key' ? L('Needs a free AI key (Settings → AI).', 'Нужен ключ AI (Настройки → AI).') : res.error) : res.text });
+      if (box.isConnected) { redraw(); const lg = box.querySelector('[data-chat]'); if (lg) lg.lastElementChild && lg.lastElementChild.scrollIntoView({ block: 'nearest' }); }
+    };
+    const act = async (a, btn) => {
+      const job = jobOf(rec);
+      const out = box.querySelector('[data-out]');
+      if (a === 'settings') { chrome.runtime.sendMessage({ type: 'openDashboard', hash: '#settings' }); return; }
+      if (a === 'dash') { chrome.runtime.sendMessage({ type: 'openDashboard', hash: app ? '#app=' + app.id : '' }); return; }
+      if (a === 'tailor') { chrome.runtime.sendMessage({ type: 'openTailor', job: { ...job, track: rec.track } }); return; }
+      if (a === 'applied') { box.remove(); captureApplication('manual'); return; }
+      if (a === 'later') {
+        btn.disabled = true; btn.innerHTML = `<span class="spin"></span> ${L('Preparing the pack…', 'Готовлю пакет…')}`;
+        const res = await send({ type: 'saveForSession', job });
+        btn.innerHTML = res.ok ? L(`In tonight’s session ✓ (${res.count})`, `В сессии ✓ (${res.count})`) : L('Could not save', 'Не получилось');
+        if (res.ok) toast(L('Pack ready: CV, letter and answers. Open Application session tonight.', 'Пакет готов: CV, письмо и ответы. Вечером открой «Сессию откликов».'), L('Open', 'Открыть'), () => chrome.runtime.sendMessage({ type: 'openSession' }), 6000);
+        return;
+      }
+      if (a === 'letter') {
+        // The reason for this employer, suggested from the ad: change it to your words, then write
+        out.innerHTML = `<label>${L('Why this employer (AI suggests it from the ad)', 'Почему этот работодатель (AI предложит из вакансии)')}</label><textarea id="why" rows="2" class="no-copy">${esc((app && app.whyThem) || '')}</textarea><button class="a go" id="letterGo" style="margin-top:6px">${L('Write the cover letter', 'Написать письмо')}</button>`;
+        out.querySelector('#letterGo').onclick = () => act('letterWrite');
+        if (!coCache[key]) coCache[key] = await send({ type: 'aiCompany', job });
+        const w = out.querySelector('#why'); if (w && !w.value && coCache[key] && coCache[key].why) w.value = coCache[key].why;
+        return;
+      }
+      if (a === 'letterWrite') {
+        const why = ((out.querySelector('#why') || {}).value || '').trim();
+        if (app && why) S.updateApp(app.id, { whyThem: why });
+        out.innerHTML = `<div class="note"><span class="spin"></span> ${L('Writing the letter…', 'Пишу письмо…')}</div>`;
+        const res = await send({ type: 'aiLetter', job: { ...job, why } });
+        if (res.error === 'no-key') { out.innerHTML = `<div class="note">${L('The letter needs a free AI key:', 'Для письма нужен ключ AI:')} <a class="lk" data-act="settings">${L('Settings → AI', 'Настройки → AI')}</a>. ${L('Without it: the template on the Templates page.', 'Без ключа — шаблон на странице «Шаблоны».')}</div>`; out.querySelector('[data-act]').onclick = () => act('settings'); return; }
+        if (res.error) { out.innerHTML = `<div class="box bad"><span>${esc(res.error)}</span></div>`; return; }
+        out.innerHTML = `${res.warn && res.warn.length ? `<div class="box warn"><span>${L('Check: the letter names', 'Проверь: в письме есть')} ${esc(res.warn.join(', '))} — ${L('not in your facts or skills', 'этого нет в твоих фактах и навыках')}.</span></div>` : ''}<textarea class="letter">${esc(res.text)}</textarea>`;
+        bindOut(out);
+        if (app) { app = await S.updateApp(app.id, { apply: { ...(app.apply || {}), cover: 'tailored' } }) || app; }
+        return;
+      }
+      if (a === 'answers') {
+        out.innerHTML = `<div class="note"><span class="spin"></span> ${L('Preparing answers…', 'Готовлю ответы…')}</div>`;
+        const res = await send({ type: 'aiAnswers', job, questions: (r && r.questions) || [], payAsk: r && r.pay && r.pay.ask && r.pay.ask.text });
+        if (res.error) { out.innerHTML = `<div class="box bad"><span>${esc(res.error)}</span></div>`; return; }
+        out.innerHTML = res.answers.map(x => `<div class="qa"><b>${esc(x.q)}${x.src === 'ai' ? ' · AI' : ''}</b><textarea style="min-height:${x.a.length > 120 ? 90 : 38}px">${esc(x.a)}</textarea></div>`).join('');
+        bindOut(out);
+      }
+    };
+    const bind = () => {
+      const $ = id => box.querySelector('#' + id);
+      $('x') && ($('x').onclick = null);
+      box.querySelector('.x').onclick = () => box.remove();
+      $('close').onclick = () => box.remove();
+      $('hide').onclick = () => { previewHidden = true; box.remove(); removeBadge(); };
+      box.querySelectorAll('[data-act]').forEach(b => b.addEventListener('click', e => { e.preventDefault(); act(b.dataset.act, b); }));
+      box.querySelectorAll('[data-q]').forEach(b => b.onclick = () => ask(b.dataset.q));
+      if ($('askGo')) { $('askGo').onclick = () => ask($('askQ').value); $('askQ').onkeydown = e => { if (e.key === 'Enter') ask($('askQ').value); }; }
+      box.querySelectorAll('#wt .chip').forEach(ch => { const t = () => { ch.classList.toggle('on'); ch.setAttribute('aria-checked', ch.classList.contains('on')); }; ch.onclick = t; ch.onkeydown = e => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); t(); } }; });
+      $('wrong').onclick = () => { const f = $('fb'); f.hidden = !f.hidden; };
+      $('fbSave').onclick = async () => {
+        const { verdictFeedback = [] } = await S.get('verdictFeedback');
+        verdictFeedback.push({ at: new Date().toISOString(), version: chrome.runtime.getManifest().version, url: rec.url, title: rec.title, company: rec.company, location: rec.location, salaryText: rec.salaryText, verdict: c.verdict, score: c.score, expected: $('fbV').value, note: $('fbN').value.trim(), description: String(rec.description || '').slice(0, 8000) });
+        await S.set({ verdictFeedback: verdictFeedback.slice(-200) });
+        $('fb').innerHTML = `<div class="note">${L('Saved. Data → Wrong verdicts downloads the list.', 'Сохранено. Список — в «Данные → Неверные оценки».')}</div>`;
+      };
+      if ($('save')) $('save').onclick = async () => {
+        const salaryText = $('salaryText').value.trim(), track = $('track').value;
+        let re = {};
+        if (track !== (app.track || 'job')) { const an = A.analyze({ ...app, title: $('title').value.trim(), location: $('location').value.trim(), track, category: '' }, await S.getProfile()); re = { chance: an.chance, placement: an.placement, tools: an.chance.tools }; }
+        app = await S.updateApp(app.id, { track, ...re, title: $('title').value.trim(), company: $('company').value.trim(), location: $('location').value.trim(), platform: $('platform').value, status: $('status').value, category: $('category').value,
+          workTypes: [...box.querySelectorAll('#wt .chip.on')].map(x => x.dataset.v), salaryText, salary: A.parseSalary(salaryText) || (salaryText ? { text: salaryText } : null), notes: $('notes').value,
+          apply: { ...(app.apply || {}), ...(I ? { method: $('method').value, cover: $('cover').value } : {}), cvTailored: $('cvTailored').checked } }) || app;
+        isNew = false; redraw(); toast(L('Saved', 'Сохранено'), null, null, 2000);
+        previewSig = ''; setTimeout(() => refreshPreview(false), 300);
+      };
+      if ($('undo')) $('undo').onclick = async () => {
+        if (!isNew && !confirm(L('Remove this application from your tracker?', 'Убрать этот отклик из трекера?'))) return;
+        await S.deleteApp(app.id); app = null; isNew = false; redraw();
+        toast(L('Removed: it is not counted as sent', 'Убрано: отклик не считается отправленным'), null, null, 3000);
+        previewSig = ''; setTimeout(() => refreshPreview(false), 300);
+      };
+      box.querySelectorAll('[data-undo]').forEach(a => a.onclick = async () => {
+        const res = await send({ type: 'undo', appId: app.id, eventId: a.dataset.undo });
+        if (res.ok) { app = (await S.getApps()).find(x => x.id === app.id) || app; redraw(); previewSig = ''; setTimeout(() => refreshPreview(false), 300); }
+      });
+    };
+
+    draw();
+    root.appendChild(box);
+    // AI reads the requirements and works out the pay once per ad; the panel follows
+    if (!r) {
+      r = aiCache[key] = await send({ type: 'aiJob', job: jobOf(rec) });
+      aiCache[rec.url] = r;
+      if (r.fit && r.fit.score != null) rec.fitPrecise = { score: r.fit.score, summary: r.fit.summary, source: r.source };
+      if (!box.isConnected) return;
+      redraw();
+      const bp = shadow.querySelector('.badge .pc'); if (bp && previewRec && previewRec.url === rec.url) bp.textContent = mainNum(rec, r);
+    }
+  }
+  const showPanel = (app, { isNew }) => showJob(app, app, { isNew });
+  const showPreviewPanel = (rec, existing, elsewhere) => showJob(rec, existing, { elsewhere });
+
+  function openDashboard() { chrome.runtime.sendMessage({ type: 'openDashboard' }); }
   let previewSig = '', previewRec = null, previewHidden = false;
 
   function looksLikeJobPage(rec) {
     if (!(rec && rec.title && rec.title.length > 3 && (rec.description || '').length > 300)) return false;
     const issues = (rec.chance && rec.chance.quality && rec.chance.quality.issues) || [];
     return !issues.some(i => ['junk-title', 'results-page', 'form-page', 'no-title'].includes(i.code));
-  }
-
-  // What to do with this job before pressing Apply, and how many you have sent today.
-  // Ten careful applications beat forty identical ones: the counter is a nudge, nothing is blocked.
-  function adviceHtml(c, day, profile) {
-    const limit = (profile && profile.dailyLimit) || 5;
-    const v = c && c.verdict;
-    const box = (col, bg, head, body) => `<div class="ap" style="border-color:${col};background:${bg}"><div class="v" style="color:${col}">${head}</div><div style="font-size:12px">${body}</div></div>`;
-    let out = '';
-    if (v === 'skip') out += box('#8f2f26', '#fdf1f0', 'Better not to apply', 'Something above rules you out, so the CV screen will most likely say no. Spend the time on a Tailor CV or Apply job instead.');
-    else if (v === 'tailor') out += box('#1f5f8a', '#eef6fb', 'Tailor the CV first', 'Press <b>Tailor CV</b> below: your CV reordered for this ad, as a Word or PDF file. The application is marked “CV tailored” when you apply.');
-    else if (v === 'ask') out += box('#7a5510', '#fff8ec', 'Check the open questions first', 'Ask the recruiter or look them up before you send the CV: a quick message often gets a faster answer than the form.');
-    if (day) {
-      const over = day.n >= limit;
-      out += `<div class="note" style="margin:6px 0 0;${over ? 'color:#8f2f26;font-weight:600' : ''}">Today: ${day.n} sent${day.tailored ? `, ${day.tailored} with a tailored CV` : ''}${day.skip ? `, ${day.skip} to Skip jobs` : ''} · your daily target is ${limit} careful ones${over ? '. Target reached: follow up on older ones instead' : ''}</div>`;
-    }
-    return out;
-  }
-
-  const fmtDay = iso => { const d = new Date(iso); return isNaN(d) ? '' : d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }); };
-  const WHY = { ref: 'same job reference', text: 'same ad text', title: 'same title and company' };
-  async function showPreviewPanel(rec, existing, elsewhere) {
-    ensureHost();
-    const root = shadow.getElementById('root');
-    root.querySelector('.jt') && root.querySelector('.jt').remove();
-    const c = rec.chance;
-    let dayHtml = '';
-    try { if (!existing) dayHtml = adviceHtml(c, I ? I.today(await S.getApps()) : null, await S.getProfile()); } catch (e) { /* the panel works without it */ }
-    const box = document.createElement('div');
-    box.className = 'jt';
-    box.setAttribute('role', 'dialog');
-    box.setAttribute('aria-label', 'Fit for this job');
-    box.innerHTML = `
-      <div class="hd">${existing ? `<span class="tk">${esc(existing.ticket)}</span>` : ''}<b>${existing ? 'In your tracker · ' + esc(A.statusLabel(existing.status)) : 'Fit before you apply'}</b><button class="x" aria-label="Close">×</button></div>
-      <div class="bd">
-        ${elsewhere ? `<div class="ap" style="border-color:#b47a12;background:#fff8ec"><div class="v" style="color:#7a5510">You already applied for this job</div><div style="font-size:12px">${esc(existing.ticket)} · via ${esc(existing.platform || 'another site')}${existing.appliedAt ? ' on ' + esc(fmtDay(existing.appliedAt)) : ''} · ${esc(A.statusLabel(existing.status))}<br><span class="note" style="margin:0">Matched by ${esc(WHY[elsewhere.why])}. Applying again through another site usually reaches the same recruiter twice.</span></div></div>` : ''}
-        <div style="font-weight:600;margin-bottom:6px">${esc(rec.title)}${rec.company ? ' — ' + esc(rec.company) : ''}${rec.track === 'intern' ? '<span class="trk">Internship</span>' : ''}</div>
-        ${verdictHtml(c, [rec.location, rec.salaryText].filter(Boolean).join(' · '))}
-        ${dayHtml}
-        ${reasonsHtml(c)}
-        ${placementHtml(rec.placement)}
-        ${atsHtml(rec.atsMatch)}
-        <h4>Tools in this ad</h4>
-        ${c.tools.length ? toolsHtml(c) : '<div class="note">None found in the description.</div>'}
-        ${c.missing.length ? `<div class="note">Worth preparing: ${c.missing.map(esc).join(', ')}.</div>` : ''}
-        ${(rec.benefits || []).length ? `<h4>Benefits</h4><ul class="det">${rec.benefits.slice(0, 6).map(d => `<li>${esc(d)}</li>`).join('')}</ul>` : ''}
-        ${(rec.details || []).length ? `<h4>Key details</h4><ul class="det">${rec.details.slice(0, 7).map(d => `<li>${esc(d)}</li>`).join('')}</ul>` : ''}
-        <div class="note">The application is saved automatically when you press Apply. <a id="wrong" style="color:#1f6fa8;cursor:pointer;text-decoration:underline">Wrong verdict?</a></div>
-        <div id="fb" hidden style="margin-top:8px;border:1px solid #d6dee6;border-radius:8px;padding:8px;background:#fff">
-          <label style="margin-top:0">What should it be?</label>
-          <select id="fbV"><option value="apply">Apply</option><option value="tailor">Tailor CV</option><option value="ask">Check first</option><option value="skip">Skip</option><option value="notjob">Not a job / not IT</option></select>
-          <label>Why (optional)</label><input id="fbN" placeholder="e.g. needs a car, too far, admin role">
-          <div style="display:flex;gap:6px;margin-top:8px"><button class="p" id="fbSave" style="flex:none;padding:6px 12px">Save</button></div>
-        </div>
-      </div>
-      <div class="ft"><button class="p" id="tailor" title="Your CV reordered for this ad, and a cover letter, as Word or PDF files">Tailor CV + letter</button><button class="s" id="close">Got it</button><button class="s" id="hide" style="color:#5a6b7d;border-color:#cfd8e1">Hide</button></div>`;
-    root.appendChild(box);
-    box.querySelector('.x').onclick = () => box.remove();
-    box.querySelector('#close').onclick = () => box.remove();
-    box.querySelector('#tailor').onclick = () => {
-      chrome.runtime.sendMessage({ type: 'openTailor', job: { title: rec.title, company: rec.company, location: rec.location, url: rec.url || location.href, platform: rec.platform, track: rec.track, description: rec.description } });
-    };
-    box.querySelector('#hide').onclick = () => { previewHidden = true; box.remove(); removeBadge(); };
-    // A wrong verdict is kept with the ad text, so it can become a test for the next version
-    box.querySelector('#wrong').onclick = () => { const f = box.querySelector('#fb'); f.hidden = !f.hidden; };
-    box.querySelector('#fbSave').onclick = async () => {
-      const { verdictFeedback = [] } = await S.get('verdictFeedback');
-      verdictFeedback.push({
-        at: new Date().toISOString(), version: chrome.runtime.getManifest().version, url: rec.url, title: rec.title, company: rec.company, location: rec.location,
-        salaryText: rec.salaryText, verdict: c.verdict, score: c.score, expected: box.querySelector('#fbV').value, note: box.querySelector('#fbN').value.trim(),
-        description: String(rec.description || '').slice(0, 8000),
-      });
-      await S.set({ verdictFeedback: verdictFeedback.slice(-200) });
-      box.querySelector('#fb').innerHTML = '<div class="note" style="margin:0">Saved. Download the list from Data → Wrong verdicts and send it over.</div>';
-    };
   }
 
   function removeBadge() { if (shadow) { const b = shadow.getElementById('root').querySelector('.badge'); if (b) b.remove(); } }
@@ -562,13 +755,20 @@
       b.className = 'badge';
       b.setAttribute('role', 'button');
       b.setAttribute('tabindex', '0');
-      b.title = 'Why this score';
+      b.title = L('Open the analysis', 'Открыть разбор');
       const d = A.display(c);
-      b.innerHTML = `<span class="pc" style="background:${vColor(c)}">${esc(d.text)}</span><span>${existing ? (elsewhere ? 'Already applied via ' + esc(existing.platform || 'another site') : esc(A.statusLabel(existing.status))) : esc(d.label) + (rec.track === 'intern' ? ' · internship' : '') + plMark(rec.placement)}</span><button class="hide" aria-label="Hide">×</button>`;
+      const num = mainNum(rec, aiCache[rec.url + '|' + (rec.description || '').length]);
+      const lab = VLABEL[c.verdict] ? L(...VLABEL[c.verdict]) : d.label;
+      b.innerHTML = `<span class="pc" style="background:${vColor(c)}">${esc(num)}</span><span>${existing ? (elsewhere ? L('Already applied via ', 'Уже откликался через ') + esc(existing.platform || '') : esc(A.statusLabel(existing.status))) : esc(lab) + (rec.track === 'intern' ? ' · internship' : '') + plMark(rec.placement)}</span><button class="hide" aria-label="Hide">×</button>`;
       b.onclick = e => { if (e.target.closest('.hide')) { previewHidden = true; b.remove(); return; } showPreviewPanel(previewRec, existing, elsewhere); };
       b.onkeydown = e => { if (e.key === 'Enter') showPreviewPanel(previewRec, existing, elsewhere); };
       root.appendChild(b);
       if (force) showPreviewPanel(rec, existing, elsewhere);
+      else {
+        // AI reads the requirements right away (once per ad, cached), so the badge shows the same number as the panel
+        const k = rec.url + '|' + (rec.description || '').length;
+        if (!aiCache[k]) send({ type: 'aiJob', job: jobOf(rec) }).then(r => { if (!aiCache[k]) { aiCache[k] = r; aiCache[rec.url] = r; } const pc = b.querySelector('.pc'); if (pc && b.isConnected) pc.textContent = mainNum(rec, aiCache[k]); });
+      }
     } catch (e) {
       if (!String(e).includes('Extension context invalidated')) console.warn('[Job Tracker]', e);
     }
@@ -610,6 +810,9 @@
         else toast(elsewhere ? `You already applied for this job via ${existing.platform || 'another site'}: ${existing.ticket} · ${A.statusLabel(existing.status)}` : `Already in your tracker: ${existing.ticket} · ${A.statusLabel(existing.status)}`, 'Show', () => showPanel(existing, { isNew: false }), 8000);
         return;
       }
+      // The Fit read by AI on this page (if it ran) goes with the application
+      const ai = aiCache[rec.url];
+      if (ai && ai.fit && ai.fit.score != null) rec.fitPrecise = { score: ai.fit.score, summary: ai.fit.summary, source: ai.source };
       const app = await S.addApp(rec);
       showPanel(app, { isNew: true });
       previewSig = '';
@@ -679,25 +882,6 @@
   chrome.runtime.onMessage.addListener((msg, _s, reply) => {
     if (msg && msg.type === 'manualAdd') { captureApplication('manual'); reply({ ok: true }); }
     if (msg && msg.type === 'ping') reply({ ok: true });
-    // The popup's job card: a short summary of the open job, without the page panel
-    if (msg && msg.type === 'summary') {
-      (async () => {
-        const rec = await buildRecord();
-        if (!looksLikeJobPage(rec)) return null;
-        let existing = await S.findByUrl(rec.url), elsewhere = false;
-        if (!existing) { const s = await S.findSameJob(rec); if (s) { existing = s.app; elsewhere = true; } }
-        const c = rec.chance || {}, d = A.display(c);
-        return {
-          title: rec.title, company: rec.company, location: rec.location, salaryText: rec.salaryText, workTypes: rec.workTypes, track: rec.track,
-          score: c.score, text: d.text, verdict: d.verdict, label: d.label, hint: d.hint, sure: d.sure,
-          matched: (c.matched || []).concat(c.basic || []), missing: c.keyMissing && c.keyMissing.length ? c.keyMissing : (c.missing || []),
-          blocks: ((c.gates && c.gates.blocks) || []).map(b => b.text || String(b)),
-          daysAgo: rec.posting ? rec.posting.daysAgo : null,
-          existing: existing ? { id: existing.id, status: existing.status, platform: existing.platform, elsewhere } : null,
-        };
-      })().then(r => reply({ ok: true, job: r }), e => reply({ ok: false, error: String(e) }));
-      return true;
-    }
     if (msg && msg.type === 'preview') {
       previewHidden = false;
       refreshPreview(true).then(r => { if (r === null) toast('No job description found on this page'); });

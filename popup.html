@@ -1,39 +1,7 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><title>Job Tracker</title>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Onest:wght@400;500;600;700&family=JetBrains+Mono:wght@500&display=swap">
-<link rel="stylesheet" href="popup.css"></head>
+<html lang="en"><head><meta charset="utf-8"><title>Job Tracker</title><link rel="stylesheet" href="popup.css"></head>
 <body>
-  <header>
-    <span class="logo" aria-hidden="true"></span><h1>Job Tracker</h1>
-    <span class="host" id="host"></span>
-    <button class="icon" id="dash" type="button" title="Open dashboard" aria-label="Open dashboard"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="2" y="2" width="5" height="5" rx="1.5"/><rect x="9" y="2" width="5" height="5" rx="1.5"/><rect x="2" y="9" width="5" height="5" rx="1.5"/><rect x="9" y="9" width="5" height="5" rx="1.5"/></svg></button>
-  </header>
-
-  <section class="sheet" id="card" aria-live="polite" data-state="loading">
-    <span class="grab" aria-hidden="true"></span>
-    <div class="loading" id="loading"><span class="sk w60"></span><span class="sk w40"></span><span class="sk big"></span><span class="sk w80"></span></div>
-
-    <div class="job" id="job" hidden>
-      <div class="role" id="jRole"></div>
-      <div class="meta" id="jMeta"></div>
-      <div class="score"><span class="num" id="jNum"></span><span class="verdict" id="jVerdict"></span></div>
-      <div class="sub" id="jSub"></div>
-      <p class="block" id="jBlock" hidden></p>
-      <div class="chips" id="jChips"></div>
-      <button class="cta" id="add" type="button">Add to tracker</button>
-      <button class="link" id="check" type="button">Why this score</button>
-    </div>
-
-    <div class="none" id="none" hidden>
-      <div class="none-ico" aria-hidden="true"><svg width="22" height="22" viewBox="0 0 22 22" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3" y="5" width="16" height="13" rx="3"/><path d="M8 5V3.5h6V5M3 10h16"/></svg></div>
-      <b id="noneTitle">Open a job ad</b>
-      <span>The tracker scores how well it fits your skills before you apply.</span>
-      <button class="cta ghost" id="addManual" type="button">Add this page anyway</button>
-    </div>
-  </section>
-
-  <p class="msg" id="msg" role="status"></p>
-
+  <header><span class="logo" aria-hidden="true"></span><h1>Job Tracker</h1></header>
   <section class="stats" aria-label="Statistics">
     <div><b id="sToday">0</b><span>today</span></div>
     <div><b id="sWeek">0</b><span>last 7 days</span></div>
@@ -41,12 +9,15 @@
     <div><b id="sInt">0</b><span>interviews</span></div>
   </section>
   <p class="pl-line" id="plLine"></p>
-
-  <label class="row-toggle" for="auto"><span>Save automatically when I press Apply</span><span class="tg"><input type="checkbox" id="auto"><span aria-hidden="true"></span></span></label>
-
-  <div class="recent-h"><h2>Recent applications</h2><button class="link small" id="all" type="button">All</button></div>
+  <button id="check" class="primary">Check fit for this page</button>
+  <button id="add" class="secondary">Add this job to the tracker</button>
+  <p id="msg" class="msg" role="status"></p>
+  <button id="fill" class="secondary">Fill in this application form</button>
+  <button id="session" class="secondary">Application session</button>
+  <button id="dash" class="secondary">Open dashboard</button>
+  <label class="toggle"><input type="checkbox" id="auto"> Save automatically when I press Apply</label>
+  <h2>Recent applications</h2>
   <ul id="recent"></ul>
-
   <script src="lib/i18n.js"></script>
   <script src="lib/quality.js"></script>
   <script src="lib/analyzer.js"></script>

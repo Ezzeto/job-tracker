@@ -1,4 +1,5 @@
 /* Job Tracker — dashboard */
+try { chrome.storage.local.get('profile', r => { if (((r && r.profile) || {}).lang !== 'ru' && globalThis.JT_EN) JT_EN.start(document); }); } catch (e) { /* tests */ }
 (async function () {
   'use strict';
   const A = JT_Analyzer, S = JT_Store, I = JT_Insights;
@@ -100,9 +101,10 @@
     $('#navOffers').textContent = apps.filter(a => S.everReached(a, A.OFFER)).length || '';
     $('#navIntern').textContent = apps.filter(a => trackOf(a) === 'intern').length || '';
     $('#navFu').textContent = JT_Follow.queue(ovApps()).due.filter(x => !x.late).length || '';
-    ({ intern: renderIntern, cv: renderCV, overview: renderOverview, apps: renderApps, followups: renderFollowups, plan: renderPlan, templates: renderTemplates, offers: renderOffers, settings: renderSettings, data: () => {} })[v]();
+    ({ intern: renderIntern, cv: () => { renderCV(); renderSettings(); renderGaps(); }, overview: renderOverview, apps: renderApps, followups: renderFollowups, plan: renderPlan, templates: renderTemplates, offers: renderOffers, settings: renderSettings, data: () => {} })[v]();
   }
 
+  const LL = (en, ru) => (globalThis.JT_I18n && JT_I18n.lang === 'ru' ? ru : en);
   // ---------- OVERVIEW ----------
   const ovApps = () => !profile.showInternships ? apps.filter(a => trackOf(a) === 'job') : ovTrack === 'all' ? apps : apps.filter(a => trackOf(a) === ovTrack);
   $$('#ovTrack button').forEach(b => b.onclick = () => { ovTrack = b.dataset.t; renderOverview(); });
@@ -143,7 +145,106 @@
     renderPlatforms();
     renderToolsTop();
     renderAttention();
-    renderWeek();
+    renderProgress();
+  }
+
+  // ---------- PROGRESS (3.13): the week, what to do now, 30 days, what works, the plan, the assistant ----------
+  const mkOf = a => (window.JT_Market ? JT_Market.marketOf(a) : 'B');
+  const POSS = ['screening', 'test', 'interview1', 'interview2', 'interview3', 'offer', 'accepted', 'declined'];
+  const INTS = ['interview1', 'interview2', 'interview3', 'offer', 'accepted', 'declined'];
+  function plainOf(a) {
+    const agency = window.JT_Market ? !!JT_Market.broker(a.company, a.description) : false;
+    return { status: a.status, appliedAt: a.appliedAt, company: a.company, title: a.title, platform: a.platform, market: mkOf(a), agency, method: (a.apply || {}).method, cvKind: (a.apply || {}).cvTailored ? 'Tailored' : 'Standard', cover: (a.apply || {}).cover, minutes: a.minutes,
+      fit: a.fitPrecise && a.fitPrecise.score != null ? a.fitPrecise.score : (a.chance || {}).score, missing: (a.chance || {}).missing || [], tools: (a.chance || {}).tools || [], salaryText: a.salaryText, id: a.id, ticket: a.ticket,
+      reached: S.everReached(a, POSS), replied: S.everReached(a, A.RESPONDED) };
+  }
+  function renderProgress() {
+    const list = ovApps(), now = Date.now(), DAYMS = 864e5;
+    // This week against the targets
+    const mon = new Date(); mon.setHours(0, 0, 0, 0); mon.setDate(mon.getDate() - (mon.getDay() + 6) % 7);
+    const wk = list.filter(a => Date.parse(a.appliedAt) >= mon.getTime());
+    const tg = profile.targets || { B: 7, A: 5, C: 3 };
+    const nB = wk.filter(a => mkOf(a) === 'B').length, nA = wk.filter(a => mkOf(a) === 'A').length;
+    const bar = (n, t, c, lab, sub) => `<div class="pg-t"><div><b>${n}</b> / ${t}</div><div class="pg-bar"><i style="width:${Math.min(100, t ? n / t * 100 : 0)}%;background:${c}"></i></div><div class="hint" style="margin:0">${lab}<br>${sub}</div></div>`;
+    const days = Array.from({ length: 7 }, (_, i) => { const d = new Date(mon); d.setDate(mon.getDate() + i); const n = wk.filter(a => new Date(a.appliedAt).toDateString() === d.toDateString()).length; return `<div class="pg-d ${d.toDateString() === new Date().toDateString() ? 'today' : ''}"><i style="height:${Math.min(100, n * 25)}%"></i><span>${d.toLocaleDateString(lang() === 'ru' ? 'ru-RU' : 'en-GB', { weekday: 'short' })}</span><b>${n || ''}</b></div>`; }).join('');
+    const left = Math.max(0, tg.B - nB);
+    $('#pgWeek').innerHTML = `<div class="pg-days">${days}</div><div class="pg-ts">${bar(nB, tg.B, 'var(--good)', LL('market B', 'рынок Б'), LL('alongside study', 'с учёбой'))}${bar(nA, tg.A, 'var(--mid)', LL('market A', 'рынок А'), LL('worth a study break', 'стоит академа'))}</div>
+      <p class="hint" style="margin:8px 0 0">${left ? LL(`${left} more for market B this week.`, `До цели по рынку Б не хватает ${left}.`) : LL('Market B target reached: follow up on older applications.', 'Цель по рынку Б выполнена: займись follow-up.')} ${LL('Cold emails are counted on the phone (Employers nearby).', 'Холодные письма считаются на телефоне («Работодатели рядом»).')}</p>`;
+    // Last 30 days against the 30 before
+    const win = (from, to) => { const l = list.filter(a => { const t = Date.parse(a.appliedAt); return t >= from && t < to; }); return { n: l.length, r: l.filter(a => S.everReached(a, A.RESPONDED)).length, s: l.filter(a => S.everReached(a, POSS)).length, i: l.filter(a => S.everReached(a, INTS)).length }; };
+    const c = win(now - 30 * DAYMS, now + DAYMS), p = win(now - 60 * DAYMS, now - 30 * DAYMS);
+    const row = (lab, x, y) => `<div class="pg-f"><span>${lab}</span><b>${x}</b><span class="hint" style="margin:0">${y === x ? '=' : x > y ? '↑' : '↓'} ${LL('before', 'было')} ${y}</span></div>`;
+    $('#pgFunnel').innerHTML = row(LL('Applications', 'Откликов'), c.n, p.n) + row(LL('Any answer', 'Ответили'), c.r, p.r) + row(LL('Screening or further', 'Скрининг и дальше'), c.s, p.s) + row(LL('Interviews', 'Интервью'), c.i, p.i)
+      + `<p class="hint" style="margin:8px 0 0">${LL('Compared with the 30 days before. Answers come 1–3 weeks after applying, so the last days look worse than they will.', 'Сравнение с предыдущими 30 днями. Ответы приходят через 1–3 недели, поэтому последние дни выглядят хуже, чем будут.')}</p>`;
+    // What works: response rates by channel and CV, only where there is enough data
+    const pl = list.map(plainOf), lines = [];
+    const rate = l => (l.length ? Math.round(l.filter(x => x.replied).length / l.length * 100) : 0);
+    if (window.JT_Review) {
+      const g = {}; pl.forEach(x => { const k = JT_Review.channelOf(x); (g[k] = g[k] || []).push(x); });
+      const ch = Object.entries(g).filter(([, l]) => l.length >= 5).map(([k, l]) => ({ k, n: l.length, r: rate(l), s: l.filter(x => x.reached).length })).sort((a, b) => b.r - a.r);
+      ch.slice(0, 4).forEach(x => lines.push(`<div class="pg-f"><span>${esc(x.k)}</span><b>${x.r}%</b><span class="hint" style="margin:0">${LL('answered', 'ответили')} · ${x.n} ${LL('apps', 'откл.')}${x.s ? ` · ${LL('screenings', 'скрин.')} ${x.s}` : ''}</span></div>`));
+    }
+    const tl = pl.filter(x => x.cvKind === 'Tailored'), st = pl.filter(x => x.cvKind !== 'Tailored');
+    if (tl.length >= 5 && st.length >= 5) lines.push(`<div class="pg-f"><span>${LL('Tailored CV', 'Подогнанное CV')}</span><b>${rate(tl)}%</b><span class="hint" style="margin:0">${LL('standard', 'обычное')} ${rate(st)}%</span></div>`);
+    $('#pgWorks').innerHTML = lines.length ? lines.join('') + `<p class="hint" style="margin:8px 0 0">${LL('Share of applications with any answer. Shown from 5 applications per line.', 'Доля откликов с любым ответом. Строка появляется от 5 откликов.')}</p>` : `<p class="empty">${LL('After 5 applications through one channel this shows where answers come from.', 'После 5 откликов через один канал здесь будет видно, откуда приходят ответы.')}</p>`;
+    // The plan for the week: the automatic tasks, ticked here
+    renderPgPlan(list);
+    // Latest applications
+    const recent = list.slice().sort((a, b) => String(b.appliedAt).localeCompare(String(a.appliedAt))).slice(0, 6);
+    $('#pgRecent').innerHTML = recent.length ? recent.map(a => `<button class="pg-r" data-open="${esc(a.id)}"><span class="st" style="background:${(A.STATUSES.find(s => s.id === a.status) || {}).color || '#999'}"></span><span class="t">${esc(a.title || '')}<i>${esc(a.company || '')}</i></span><span class="hint" style="margin:0">${esc(A.statusLabel(a.status))} · ${esc(fmtDate(a.appliedAt))}</span></button>`).join('') : `<p class="empty">${LL('Press Apply on a job site and the application appears here.', 'Нажми Apply на сайте вакансии — отклик появится здесь.')}</p>`;
+    $$('#pgRecent [data-open]').forEach(b => b.onclick = () => openDrawer(list.find(a => a.id === b.dataset.open)));
+    ['pgWeekH', 'This week', 'Эта неделя', 'pgFunnelH', 'Last 30 days', 'Последние 30 дней', 'pgWorksH', 'What works', 'Что работает', 'pgPlanH', 'Plan for the week', 'План на неделю', 'pgRecentH', 'Latest applications', 'Последние отклики'].reduce((acc, x, i, arr) => { if (i % 3 === 0 && $('#' + x)) $('#' + x).textContent = LL(arr[i + 1], arr[i + 2]); return acc; }, 0);
+    renderChat();
+  }
+  async function renderPgPlan(list) {
+    const box = $('#pgPlan'); if (!box || !window.JT_Plan) return;
+    const key = JT_Plan.weekKey();
+    const { items } = JT_Plan.autoPlan(list, profile, null, lang());
+    const { w } = await getWeekPlan(key);
+    const ai = JT_Plan.parsePlan(w.ai).filter(x => x.text);
+    // The assistant's plan first (when there is one), then the tasks the tracker counts itself
+    const all = JT_Plan.parsePlan(w.ai);
+    const aiHtml = ai.length ? `<h3 class="sub3">${LL('From the assistant', 'От ассистента')}</h3>` + all.map((x, k) => x.text ? `<label class="pl-task${w.aiDone[k] ? ' done' : ''}"><input type="checkbox" data-pgi="${k}" ${w.aiDone[k] ? 'checked' : ''}><span>${esc(x.text)}</span></label>` : '').join('') + `<h3 class="sub3">${LL('Counted by the tracker', 'Посчитал трекер')}</h3>` : '';
+    box.innerHTML = aiHtml + items.slice(0, ai.length ? 3 : 5).map(i => `<label class="pl-task${w.done[i.id] ? ' done' : ''}"><input type="checkbox" data-pga="${esc(i.id)}" ${w.done[i.id] ? 'checked' : ''}><span>${esc(i.text)}${i.why ? `<i>${esc(i.why)}</i>` : ''}</span></label>`).join('')
+      + (ai.length ? '' : `<p class="hint" style="margin:8px 0 0">${LL('Ask the assistant below: “Make a plan for the week”.', 'Попроси ассистента ниже: «Составь план на неделю».')}</p>`);
+    $$('#pgPlan [data-pga]').forEach(cb => cb.onchange = async () => { w.done[cb.dataset.pga] = cb.checked; await saveWeekPlan(key, w); renderPgPlan(list); });
+    $$('#pgPlan [data-pgi]').forEach(cb => cb.onchange = async () => { w.aiDone[cb.dataset.pgi] = cb.checked; await saveWeekPlan(key, w); renderPgPlan(list); });
+  }
+
+  // ---------- The assistant: what I did, what to do next, questions about your applications ----------
+  // Numbers are computed by code (background: aiChat); AI answers only from them. The talk is kept for the day.
+  async function renderChat() {
+    const box = $('#pgChatPanel'); if (!box) return;
+    const { llmCfg, chatLog = { day: '', msgs: [] } } = await S.get(['llmCfg', 'chatLog']);
+    const today = new Date().toISOString().slice(0, 10);
+    const msgs = chatLog.day === today ? chatLog.msgs : [];
+    const has = !!(llmCfg && llmCfg.key);
+    const sugg = [LL('What should I do today?', 'Что мне сделать сегодня?'), LL('How did this week go?', 'Как прошла неделя?'), LL('Make a plan for the week', 'Составь план на неделю'), LL('Which channel gives answers?', 'Какой канал даёт ответы?'), LL('How many did I send to schools this month?', 'Сколько я подал в школы в этом месяце?')];
+    box.innerHTML = `<div class="row-between"><h2>${LL('Assistant', 'Ассистент')}</h2>${msgs.length ? `<button class="btn small" id="chatClear">${LL('New chat', 'Новый разговор')}</button>` : ''}</div>
+      <p class="hint">${LL('Ask what to do next, how it is going, or anything about your applications. It answers from your numbers, which the tracker counts itself.', 'Спроси, что делать дальше, как идут дела, или что угодно о твоих откликах. Ответ — по твоим цифрам, их считает сам трекер.')}</p>
+      ${has ? `<div class="chat" id="chatLog">${msgs.map(m => `<div class="msg-${m.role}">${esc(m.content).replace(/\n/g, '<br>')}</div>`).join('')}</div>
+        <div class="chips-row">${sugg.map(q => `<button class="btn small" data-q="${esc(q)}">${esc(q)}</button>`).join('')}</div>
+        <div class="chat-in"><input id="chatQ" placeholder="${LL('Your question…', 'Твой вопрос…')}" aria-label="Question"><button class="btn primary" id="chatGo">${LL('Ask', 'Спросить')}</button></div>`
+        : `<p>${LL('Needs a free AI key:', 'Нужен бесплатный ключ AI:')} <a href="#settings">${LL('Settings → AI', 'Настройки → AI')}</a></p>`}`;
+    if (!has) return;
+    const log = $('#chatLog'); log.scrollTop = log.scrollHeight;
+    const ask = async q => {
+      q = String(q || '').trim(); if (!q) return;
+      msgs.push({ role: 'user', content: q });
+      log.insertAdjacentHTML('beforeend', `<div class="msg-user">${esc(q)}</div><div class="msg-assistant" id="chatWait"><span class="hint" style="margin:0">${LL('Thinking…', 'Думаю…')}</span></div>`); log.scrollTop = log.scrollHeight;
+      $('#chatQ').value = '';
+      const r = await new Promise(res => chrome.runtime.sendMessage({ type: 'aiChat', msgs: msgs.slice(-10) }, x => res(x || {})));
+      const text = r.error ? '⚠ ' + r.error : r.text;
+      msgs.push({ role: 'assistant', content: text });
+      await S.set({ chatLog: { day: today, msgs: msgs.slice(-30) } });
+      // A plan written by the assistant becomes the week's AI plan
+      if (r.plan && window.JT_Plan) { const key = JT_Plan.weekKey(); const { w } = await getWeekPlan(key); w.ai = r.plan; w.aiDone = {}; await saveWeekPlan(key, w); renderPgPlan(ovApps()); }
+      renderChat();
+    };
+    $('#chatGo').onclick = () => ask($('#chatQ').value);
+    $('#chatQ').onkeydown = e => { if (e.key === 'Enter') ask($('#chatQ').value); };
+    $$('#pgChatPanel [data-q]').forEach(b => b.onclick = () => ask(b.dataset.q));
+    if ($('#chatClear')) $('#chatClear').onclick = async () => { await S.set({ chatLog: { day: today, msgs: [] } }); renderChat(); };
   }
 
   function renderWeekly() {
@@ -254,41 +355,6 @@
       (miss.length ? `<p class="hint" style="margin:10px 0 0">Learn first: <b>${miss.map(esc).join(', ')}</b></p>` : '');
   }
 
-  // Status groups for the face badges: waiting, sent, talking, offer, rejected, closed by you (declined or withdrawn)
-  const ST_GROUP = { applied: 'sent', screening: 'talk', test: 'talk', interview1: 'talk', interview2: 'talk', interview3: 'talk', offer: 'win', accepted: 'win', declined: 'closed', rejected: 'lost', withdrawn: 'closed', noresponse: 'wait' };
-  const stGroup = s => ST_GROUP[s] || 'wait';
-
-  // Next 7 days, one line per application: follow-ups due, next steps and offer deadlines
-  function renderWeek() {
-    const day0 = new Date(); day0.setHours(0, 0, 0, 0);
-    const col = d => { const x = new Date(d); x.setHours(0, 0, 0, 0); return Math.round((x - day0) / 864e5); };
-    const addWorking = n => { const d = new Date(day0); while (n > 0) { d.setDate(d.getDate() + 1); if (d.getDay() % 6) n--; } return d; };
-    const rows = new Map();
-    const put = (a, c, kind, tip) => {
-      if (c < 0 || c > 6) return;
-      if (!rows.has(a.id)) rows.set(a.id, { a, marks: [] });
-      rows.get(a.id).marks.push({ c, kind, tip });
-    };
-    const q = JT_Follow.queue(ovApps());
-    q.due.filter(x => !x.late).forEach(x => put(x.a, 0, 'fu', x.n ? 'Second follow-up due' : 'Follow-up due'));
-    q.soon.forEach(x => put(x.a, col(addWorking(x.inDays)), 'fu', x.n ? 'Second follow-up' : 'First follow-up'));
-    ovApps().forEach(a => {
-      if (a.nextDate && !['rejected', 'withdrawn', 'noresponse', 'accepted', 'declined'].includes(a.status)) put(a, Math.max(0, col(a.nextDate + 'T12:00')), 'step', 'Next step');
-      if (a.status === 'offer' && a.offer && a.offer.deadline) put(a, col(a.offer.deadline + 'T12:00'), 'offer', 'Reply to the offer');
-    });
-    const first = r => Math.min(...r.marks.map(m => m.c));
-    const list = [...rows.values()].sort((x, y) => first(x) - first(y)).slice(0, 7);
-    const days = [...Array(7)].map((_, i) => { const d = new Date(day0); d.setDate(d.getDate() + i); return d; });
-    const head = days.map((d, i) => `<span class="${i ? '' : 'today'}${d.getDay() % 6 ? '' : ' we'}">${i ? d.toLocaleDateString('en-GB', { weekday: 'short' }) : 'Today'}<b>${d.getDate()}</b></span>`).join('');
-    if (!list.length) { $('#weekLine').innerHTML = `<div class="wk"><div class="wk-head"><span></span>${head}</div></div><p class="empty">Nothing planned this week. Follow-ups and next steps you set on an application show up here.</p>`; return; }
-    $('#weekLine').innerHTML = `<div class="wk"><div class="wk-head"><span></span>${head}</div>${list.map(r => `
-      <button class="wk-row" data-open="${r.a.id}" type="button"><span class="wk-name"><b>${esc(r.a.company || r.a.title || 'Untitled')}</b><small>${esc(r.a.company ? r.a.title || '' : '')}</small></span>${days.map((_, i) => {
-        const m = r.marks.filter(x => x.c === i);
-        return `<span class="wk-cell${i ? '' : ' today'}">${m.map(x => `<i class="k-${x.kind}" title="${esc(x.tip)}"></i>`).join('')}</span>`;
-      }).join('')}</button>`).join('')}</div>`;
-    $$('#weekLine [data-open]').forEach(b => b.onclick = () => openDrawer(ovApps().find(a => a.id === b.dataset.open)));
-  }
-
   function renderAttention() {
     const items = [];
     ovApps().forEach(a => {
@@ -358,7 +424,7 @@
         <td><span class="ticket">${esc(a.ticket)}</span></td>
         <td class="nowrap">${fitPill(a.chance)}${a.dupOf ? ` <span class="tag" title="Looks like the same job as ${esc(a.dupOf)}">dup</span>` : ''}${trackOf(a) === 'intern' ? ' ' + plBadge(a.placement) : ''}</td>
         <td class="job"><b title="${esc(a.title)}">${trackOf(a) === 'intern' ? '<span class="trk">Internship</span>' : ''}${esc(a.title || 'Untitled')}</b><span title="${esc([a.company, a.location].filter(Boolean).join(' · '))}">${esc([a.company, a.location].filter(Boolean).join(' · '))}</span></td>
-        <td class="nowrap"><select class="st-select st-${stGroup(a.status)}" data-st="${a.id}" aria-label="Status">${stOpts(a.status)}</select>${(a.followUps || []).length ? ` <span class="tag fu-tag" title="Follow-ups sent: ${a.followUps.length}, last on ${fmtDate(a.followUps[a.followUps.length - 1].at)}">✉ ${a.followUps.length}</span>` : ''}</td>
+        <td class="nowrap"><select class="st-select" data-st="${a.id}" aria-label="Status" style="background-image:radial-gradient(circle,${A.statusColor(a.status)} 60%,transparent 62%)">${stOpts(a.status)}</select>${(a.followUps || []).length ? ` <span class="tag fu-tag" title="Follow-ups sent: ${a.followUps.length}, last on ${fmtDate(a.followUps[a.followUps.length - 1].at)}">✉ ${a.followUps.length}</span>` : ''}</td>
         <td class="nowrap">${fmtDate(a.appliedAt)}</td>
         <td>${fmtSal(a)}</td>
         <td class="c-plat">${esc(a.platform || '—')}</td>
@@ -439,31 +505,52 @@
       <div class="checklist">${CHECK_ITEMS.map(([k, l]) => `<label class="check"><input type="checkbox" data-k="${k}" ${ck[k] ? 'checked' : ''}> ${esc(l)}</label>`).join('')}</div>`;
   }
 
-  // ---------- CV + COVER LETTER PROMPT ----------
-  // Builds a prompt for Claude or ChatGPT from this ad and your fact bank. Nothing is sent: it goes to the clipboard.
-  function renderCvPrompt(a) {
-    const box = $('#cvPanel'); if (!box || !window.JT_Prompt) return;
+  // ---------- CV AND LETTER FOR THIS JOB ----------
+  // The CV reordered for the ad (Tailor CV page), a cover letter and form answers written by AI from your facts.
+  // Without an AI key: the template letter, and a prompt to paste into Claude.
+  async function renderCvPrompt(a) {
+    const box = $('#cvPanel'); if (!box) return;
     const P = window.JT_Prompt;
     const v = a.chance && a.chance.verdict;
-    const asks = P.wantsLetter(a.description);
+    const asks = P ? P.wantsLetter(a.description) : false;
+    const { llmCfg } = await S.get('llmCfg');
+    const ai = !!(llmCfg && llmCfg.key);
+    const job = { title: a.title, company: a.company, location: a.location, url: a.url, platform: a.platform, description: a.description, salaryText: a.salaryText };
     box.innerHTML = `
-      <div class="row-between"><h2>CV for this job</h2><span class="hint" style="margin:0">${v === 'skip' ? 'Marked Skip: probably not worth tailoring' : asks ? 'The ad asks for a cover letter' : 'No cover letter asked for'}</span></div>
-      <p class="hint">Your CV from the CV &amp; ATS page, reordered so this ad's tools come first, and a cover letter built from the same lines. Edit them, then download Word or PDF. Nothing is invented.</p>
-      <div class="btns"><a class="btn primary" href="tailor.html?app=${encodeURIComponent(a.id)}" target="_blank">Tailor CV</a><a class="btn" href="tailor.html?app=${encodeURIComponent(a.id)}&tab=letter" target="_blank">Cover letter</a></div>
-      <details class="howto" style="margin-top:12px"><summary>Or rewrite it with an AI chat (prompt to copy)</summary>
+      <div class="row-between"><h2>CV and letter for this job</h2><span class="hint" style="margin:0">${v === 'skip' ? 'Marked Skip: probably not worth tailoring' : asks ? 'The ad asks for a cover letter' : 'No cover letter asked for'}</span></div>
+      <div class="btns"><a class="btn primary" href="tailor.html?app=${encodeURIComponent(a.id)}" target="_blank">Tailor CV</a>${ai ? '<button class="btn" id="aiLetterBtn">Write cover letter (AI)</button><button class="btn" id="aiAnsBtn">Form answers (AI)</button>' : '<a class="btn" href="#templates">Cover letter template</a>'}</div>
+      ${ai ? '' : '<p class="hint" style="margin-top:8px">Add a free AI key in <a href="#settings">Settings → AI</a> and the letter and answers are written here from your facts.</p>'}
+      <div id="aiOut" style="margin-top:10px"></div>
+      ${!ai && P ? `<details class="howto" style="margin-top:12px"><summary>Or use an AI chat (prompt to copy)</summary>
         <div class="form-grid" style="margin-top:8px">
-          <label class="full">Why this employer, in your own words (needed for a letter)<textarea id="cvWhy" rows="2" placeholder="e.g. You support three NHS trusts, and I want my first IT job to be one where the fix matters to someone's day.">${esc(a.whyThem || '')}</textarea></label>
+          <label class="full">Why this employer, in your own words (needed for a letter)<textarea id="cvWhy" rows="2">${esc(a.whyThem || '')}</textarea></label>
           <label class="check"><input type="checkbox" id="cvLetter" ${asks ? 'checked' : ''}> Also write a cover letter</label>
         </div>
         <div class="btns" style="margin-top:10px"><button class="btn" id="cvCopy">Copy prompt</button></div>
-      </details>
+      </details>` : ''}
       <p class="msg" id="cvMsg" role="status"></p>`;
-    $('#cvWhy').onchange = async () => { a.whyThem = $('#cvWhy').value.trim(); await S.updateApp(a.id, { whyThem: a.whyThem }); };
-    $('#cvCopy').onclick = async () => {
+    const out = $('#aiOut');
+    const copyRow = ta => { const b = document.createElement('button'); b.className = 'btn small'; b.textContent = 'Copy'; b.onclick = async () => { try { await navigator.clipboard.writeText(ta.value); b.textContent = 'Copied'; } catch (e) { ta.select(); } }; out.appendChild(b); };
+    if ($('#aiLetterBtn')) $('#aiLetterBtn').onclick = async () => {
+      out.innerHTML = '<p class="hint">Writing the letter…</p>';
+      const r = await new Promise(res => chrome.runtime.sendMessage({ type: 'aiLetter', job }, x => res(x || {})));
+      if (r.error) { out.innerHTML = `<p class="msg">${esc(r.error)}</p>`; return; }
+      out.innerHTML = `${r.warn && r.warn.length ? `<p class="msg">Check: the letter names ${esc(r.warn.join(', '))}, which is not in your facts or skills.</p>` : ''}<textarea rows="12" style="width:100%">${esc(r.text)}</textarea>`;
+      copyRow(out.querySelector('textarea'));
+      await S.updateApp(a.id, { apply: { ...(a.apply || {}), cover: 'tailored' } });
+    };
+    if ($('#aiAnsBtn')) $('#aiAnsBtn').onclick = async () => {
+      out.innerHTML = '<p class="hint">Preparing answers…</p>';
+      const r = await new Promise(res => chrome.runtime.sendMessage({ type: 'aiAnswers', job }, x => res(x || {})));
+      if (r.error) { out.innerHTML = `<p class="msg">${esc(r.error)}</p>`; return; }
+      out.innerHTML = r.answers.map(x => `<label class="full" style="display:block;margin-top:8px"><span class="hint" style="margin:0">${esc(x.q)}${x.src === 'ai' ? ' · AI' : ''}</span><textarea rows="${x.a.length > 120 ? 4 : 2}" style="width:100%">${esc(x.a)}</textarea></label>`).join('');
+    };
+    if ($('#cvWhy')) $('#cvWhy').onchange = async () => { a.whyThem = $('#cvWhy').value.trim(); await S.updateApp(a.id, { whyThem: a.whyThem }); };
+    if ($('#cvCopy')) $('#cvCopy').onclick = async () => {
       const cvText = ((await getCvs())[trackOf(a) === 'intern' ? 'intern' : 'job'] || {}).text || '';
       const r = P.build(a, profile, { why: $('#cvWhy').value, letter: $('#cvLetter').checked, cvText });
       if (!r.ok) { $('#cvMsg').textContent = r.error; return; }
-      try { await navigator.clipboard.writeText(r.text); $('#cvMsg').textContent = 'Copied. Paste it into Claude or ChatGPT. When you send the tailored CV, set "CV tailored to this ad" to Yes below.'; }
+      try { await navigator.clipboard.writeText(r.text); $('#cvMsg').textContent = 'Copied. Paste it into Claude or ChatGPT.'; }
       catch (e) { $('#cvMsg').textContent = 'Could not copy: the browser blocked the clipboard. Try again after clicking on the page.'; }
     };
   }
@@ -674,6 +761,12 @@
     $$('#planAi [data-ai]').forEach(cb => cb.onchange = async () => { w.aiDone[cb.dataset.ai] = cb.checked; await saveWeekPlan(key, w); renderPlan(); });
     $('#planPrompt').onclick = async () => {
       const text = P.aiPrompt(live, profile, null, lang());
+      const { llmCfg } = await S.get('llmCfg');
+      if (llmCfg && llmCfg.key) {
+        $('#planMsg').textContent = 'Writing the plan…';
+        try { const ans = await JT_LLM.chat(llmCfg, [{ role: 'user', content: text }], { cacheKey: false, temperature: 0.4, maxTokens: 1500 }); $('#planAiText').hidden = false; $('#planAiText').value = ans; await useAi(); $('#planMsg').textContent = 'Plan written by AI from your numbers.'; return; }
+        catch (e) { $('#planMsg').textContent = e.message + ' — copying the prompt instead.'; }
+      }
       try { await navigator.clipboard.writeText(text); $('#planMsg').textContent = 'Copied. Paste it into Claude or ChatGPT, then paste the answer below.'; }
       catch (e) { $('#planAiText').hidden = false; $('#planAiText').value = text; $('#planAiText').select(); $('#planMsg').textContent = 'The browser blocked the clipboard: the prompt is in the box, copy it with Ctrl+C.'; }
     };
@@ -1099,12 +1192,44 @@
     });
   }
 
+  // ---------- Markets A and B, AI, form details (3.10) ----------
+  function renderMarkets() {
+    const t = profile.targets || { B: 7, A: 5, C: 3 }, study = profile.studyDays || [3, 4];
+    $('#mTargetB').value = t.B; $('#mTargetA').value = t.A; $('#mTargetC').value = t.C;
+    $('#mThreshold').value = profile.salaryThresholdA || 30000;
+    $('#mSalaryB').value = profile.salaryB || ''; $('#mSalaryA').value = profile.salaryA || '';
+    $('#mBig').value = (profile.bigTechList && profile.bigTechList.length ? profile.bigTechList : (window.JT_Market ? JT_Market.BIG : [])).join(', ');
+    $('#mStudy').innerHTML = JT_Plan.DAYS.en.map((d, i) => `<button type="button" class="chip" data-sd="${i}" aria-pressed="${study.includes(i)}">${d.slice(0, 3)}</button>`).join('');
+    $$('#mStudy .chip').forEach(ch => ch.onclick = async () => { ch.setAttribute('aria-pressed', ch.getAttribute('aria-pressed') !== 'true'); profile.studyDays = $$('#mStudy .chip[aria-pressed=true]').map(x => +x.dataset.sd); await S.saveProfile(profile); });
+  }
+  const saveMarkets = async () => {
+    const n = (id, d) => { const v = parseInt($(id).value, 10); return isNaN(v) ? d : Math.max(0, Math.min(40, v)); };
+    profile.targets = { B: n('#mTargetB', 7), A: n('#mTargetA', 5), C: n('#mTargetC', 3) };
+    profile.salaryThresholdA = Math.max(15000, Math.min(100000, parseInt($('#mThreshold').value, 10) || 30000));
+    profile.salaryB = $('#mSalaryB').value.trim(); profile.salaryA = $('#mSalaryA').value.trim();
+    const big = $('#mBig').value.split(',').map(x => x.trim()).filter(Boolean);
+    profile.bigTechList = window.JT_Market && big.join(',') === JT_Market.BIG.join(',') ? [] : big;
+    await S.saveProfile(profile);
+  };
+  ['#mTargetB', '#mTargetA', '#mTargetC', '#mThreshold', '#mSalaryB', '#mSalaryA', '#mBig'].forEach(id => $(id).addEventListener('change', saveMarkets));
+  (async () => {
+    const { llmCfg = {}, autofillMe = {} } = await S.get(['llmCfg', 'autofillMe']);
+    $('#aiKey').value = llmCfg.key || ''; $('#aiModel').value = llmCfg.model || '';
+    const saveAi = async () => { await S.set({ llmCfg: { key: $('#aiKey').value.trim(), model: $('#aiModel').value.trim() } }); };
+    $('#aiKey').addEventListener('change', saveAi); $('#aiModel').addEventListener('change', saveAi);
+    $('#aiTest').onclick = async () => {
+      await saveAi(); $('#aiMsg').textContent = 'Checking…';
+      try { const t = await JT_LLM.chat({ key: $('#aiKey').value.trim(), model: $('#aiModel').value.trim() }, [{ role: 'user', content: 'Reply with the single word: ready' }], { cacheKey: false }); $('#aiMsg').textContent = 'Works: ' + t.slice(0, 30); }
+      catch (e) { $('#aiMsg').textContent = e.message; }
+    };
+    $$('[data-me]').forEach(i => { i.value = autofillMe[i.dataset.me] || ''; i.addEventListener('change', async () => { const cur = (await S.get('autofillMe')).autofillMe || {}; cur[i.dataset.me] = i.value.trim(); await S.set({ autofillMe: cur }); }); });
+  })();
+
   // ---------- SKILLS AND SETTINGS ----------
   function renderSettings() {
     $('#pDays').value = profile.daysPerWeek; $('#pHours').value = profile.hoursPerWeek;
     $('#pExp').value = profile.experienceYears == null ? 1 : profile.experienceYears;
     $('#pComm').value = profile.commercialYears == null ? '' : profile.commercialYears;
-    $('#pDaily').value = profile.dailyLimit || 5;
     $('#pIntern').checked = !!profile.showInternships;
     $('#pFacts').value = profile.factBank || '';
     $('#pLicence').checked = !!profile.hasDrivingLicence; $('#pRtw').checked = !!profile.timeLimitedRtw; $('#pLangs').value = (profile.languages || []).join(', ');
@@ -1112,7 +1237,7 @@
     $('#pStale').value = profile.autoNoResponseDays == null ? 30 : profile.autoNoResponseDays;
     $('#pCover').innerHTML = I.COVERS.filter(c => c.id !== 'unknown').map(c => `<option value="${c.id}" ${c.id === ((profile.applyDefaults && profile.applyDefaults.cover) || 'none') ? 'selected' : ''}>${esc(c.label)}</option>`).join('');
     $('#pPreview').checked = profile.showPreview !== false;
-    $('#pSched').checked = !!profile.penalizeSchedule;
+    renderMarkets();
     $('#pList').checked = profile.listScan !== false;
     $('#pSignName').value = profile.signName || ''; $('#pSignPhone').value = profile.signPhone || '';
     $('#pSignLi').value = profile.signLinkedIn || ''; $('#pMail').value = profile.mailClient || 'gmail';
@@ -1138,6 +1263,7 @@
       profile.targetCategories = $$('#pTargets .chip[aria-pressed=true]').map(x => x.dataset.target);
       await S.saveProfile(profile);
     });
+    const evOf = (n, lv) => ((profile.evidence || {})[n]) || (lv === 'strong' ? 'work' : 'lab');
     $$('#skTrack button').forEach(b => { b.setAttribute('aria-pressed', b.dataset.t === skTrack); b.onclick = () => { skTrack = b.dataset.t; renderSettings(); }; });
     const sk = skillsFor(skTrack);
     const groups = {};
@@ -1152,12 +1278,19 @@
         return `<div class="skill"><span>${esc(n)}</span><span class="seg" role="group" aria-label="${esc(n)}">
           <button class="s" data-sk="${esc(n)}" data-lv="strong" aria-pressed="${lv === 'strong'}">Confident</button>
           <button class="b" data-sk="${esc(n)}" data-lv="basic" aria-pressed="${lv === 'basic'}">Basic</button>
-          <button class="n" data-sk="${esc(n)}" data-lv="none" aria-pressed="${lv === 'none'}">None</button></span></div>`;
+          <button class="n" data-sk="${esc(n)}" data-lv="none" aria-pressed="${lv === 'none'}">None</button></span>${lv !== 'none' && skTrack !== 'intern' ? `<button class="ev-btn" data-ev="${esc(n)}" title="Where you used it: counts 1.0 for real work or clients, 0.6 for a home lab or study (precise Fit)">${evOf(n, lv) === 'work' ? 'at work' : 'home lab'}</button>` : ''}</div>`;
       }).join('')}</div></div>`).join('');
+    $$('#skillsGrid [data-ev]').forEach(b => b.onclick = async () => {
+      const n = b.dataset.ev; profile.evidence = profile.evidence || {};
+      profile.evidence[n] = evOf(n, sk[n]) === 'work' ? 'lab' : 'work';
+      b.textContent = profile.evidence[n] === 'work' ? 'at work' : 'home lab';
+      await S.saveProfile(profile);
+    });
     $$('#skillsGrid [data-sk]').forEach(b => b.onclick = async () => {
       skillsFor(skTrack)[b.dataset.sk] = b.dataset.lv;
       $$(`#skillsGrid [data-sk="${CSS.escape(b.dataset.sk)}"]`).forEach(x => x.setAttribute('aria-pressed', x === b));
       await S.saveProfile(profile);
+      renderSettings();
     });
   }
   // Each address with a button that opens its inbox the way a follow-up would: if Gmail shows another
@@ -1172,10 +1305,12 @@
     try {
       const r = JT_Templates.readSettings(JSON.parse(await f.text()));
       Object.assign(profile, r.profile);
+      if (Object.keys(r.skills).length) profile.skills = { ...(profile.skills || {}), ...r.skills };
       await S.saveProfile(profile);
       if (Object.keys(r.templates).length) await S.set({ templates: { ...(await getTemplates()), ...r.templates } });
+      if (Object.keys(r.autofill).length) { const cur = (await S.get('autofillMe')).autofillMe || {}; await S.set({ autofillMe: { ...cur, ...r.autofill } }); $$('[data-me]').forEach(i => { if (r.autofill[i.dataset.me] != null) i.value = r.autofill[i.dataset.me]; }); }
       renderSettings();
-      $('#importMsg').textContent = `Imported: ${Object.keys(r.profile).length} settings, ${Object.keys(r.templates).length} templates.` + (r.skipped.length ? ` Skipped: ${r.skipped.join(', ')}.` : '') + ' Check the fields below, then press Recalculate fit for all applications.';
+      $('#importMsg').textContent = `Imported: ${Object.keys(r.profile).length} settings, ${Object.keys(r.skills).length} skills, ${Object.keys(r.templates).length} templates, ${Object.keys(r.autofill).length} form details.` + (r.skipped.length ? ` Skipped: ${r.skipped.join(', ')}.` : '') + ' Check the fields below, then press Recalculate fit for all applications.';
       // A new language reloads the page; the message is lost then, which is fine
     } catch (err) { $('#importMsg').textContent = "This file can't be used: " + err.message + '.'; }
     e.target.value = '';
@@ -1184,7 +1319,6 @@
     profile.daysPerWeek = +$('#pDays').value || 5; profile.hoursPerWeek = +$('#pHours').value || 37.5;
     const yrs = parseFloat($('#pExp').value); profile.experienceYears = isNaN(yrs) ? 1 : yrs;
     const com = parseFloat($('#pComm').value); profile.commercialYears = isNaN(com) ? null : com;
-    profile.dailyLimit = Math.max(1, Math.min(50, parseInt($('#pDaily').value, 10) || 5));
     const internChanged = profile.showInternships !== $('#pIntern').checked;
     profile.showInternships = $('#pIntern').checked;
     profile.factBank = $('#pFacts').value.trim();
@@ -1195,7 +1329,7 @@
     profile.autoNoResponseDays = Math.max(0, Math.min(180, parseInt($('#pStale').value, 10) || 0));
     profile.applyDefaults = { ...(profile.applyDefaults || {}), cover: $('#pCover').value };
     profile.showPreview = $('#pPreview').checked;
-    profile.penalizeSchedule = $('#pSched').checked;
+    profile.penalizeSchedule = false; // replaced by markets A and B
     profile.listScan = $('#pList').checked;
     profile.signName = $('#pSignName').value.trim(); profile.signPhone = $('#pSignPhone').value.trim();
     profile.signLinkedIn = $('#pSignLi').value.trim(); profile.mailClient = $('#pMail').value;
@@ -1209,7 +1343,7 @@
     // and doing it earlier put the old values back into the boxes still to be read
     if (internChanged) { applyInternVisibility(); renderAll(); }
   };
-  ['#pExp', '#pComm', '#pDaily', '#pIntern', '#pFacts', '#pDays', '#pHours', '#pLicence', '#pRtw', '#pLangs', '#pAuto', '#pPreview', '#pSched', '#pList', '#pAreas', '#pHome', '#pCommute', '#pSignName', '#pSignPhone', '#pSignLi', '#pMail', '#pGmail', '#pPitch', '#pHighlights'].forEach(id => $(id).addEventListener('change', saveProfileFields));
+  ['#pExp', '#pComm', '#pIntern', '#pFacts', '#pDays', '#pHours', '#pLicence', '#pRtw', '#pLangs', '#pAuto', '#pPreview', '#pList', '#pAreas', '#pHome', '#pCommute', '#pSignName', '#pSignPhone', '#pSignLi', '#pMail', '#pGmail', '#pPitch', '#pHighlights'].forEach(id => $(id).addEventListener('change', saveProfileFields));
   $('#resetSkills').onclick = async () => {
     if (!confirm(`Clear all ${skTrack === 'intern' ? 'internship' : 'job'} skill levels?`)) return;
     if (skTrack === 'intern') profile.intern.skills = {}; else profile.skills = { ...A.DEFAULT_SKILLS };
@@ -1314,6 +1448,30 @@
     const changes = A.TOOLS.map(t => t.name).filter(n => (before[n] || 'none') !== (next[n] || 'none')).map(n => ({ n, from: before[n] || 'none', to: next[n] || 'none' }));
     return { before, changes };
   }
+  // ---------- What is missing most (the learning plan, inside CV & skills) ----------
+  // Tools you lack in the jobs you go for, each with a home lab task. Done = the skill counts as home lab (0.6 in Fit).
+  async function renderGaps() {
+    const box = $('#gapsPanel'); if (!box || !window.JT_Learn) return;
+    const { learnedApplied = {} } = await S.get('learnedApplied');
+    const list = JT_Learn.gaps(apps.map(a => ({ missing: (a.chance && a.chance.missing) || [], market: window.JT_Market ? JT_Market.marketOf(a) : 'B', appliedAt: a.appliedAt })), profile, learnedApplied).slice(0, 6);
+    const done = Object.entries(learnedApplied).sort((a, b) => String(b[1]).localeCompare(String(a[1])));
+    box.innerHTML = `<h2>${LL('What you lack most often', 'Чего не хватает чаще всего')}</h2>
+      <p class="hint">${LL('Tools your jobs ask for that you do not have, each with a home lab task of about an hour. Done: the skill counts as home lab, so Fit for those jobs goes up and you can put it in your CV honestly.', 'Инструменты из твоих вакансий, которых у тебя нет, — с заданием для домашней лаборатории примерно на час. Сделал — навык считается «лабораторией»: Fit по таким вакансиям растёт, и навык можно честно указать в CV.')}</p>
+      ${list.length ? list.map((g, i) => `<div class="gap"><div class="row-between"><b>${esc(g.name)}</b><span class="hint" style="margin:0">${LL(`missing in ${g.count} jobs`, `нет в ${g.count} вакансиях`)}${i < 2 ? LL(' · first', ' · в первую очередь') : ''} · ~${g.minutes} ${LL('min', 'мин')}</span></div><p style="margin:6px 0">${esc(g.task)}</p><button class="btn small primary" data-gdone="${esc(g.name)}">${LL('Done', 'Сделал')}</button></div>`).join('')
+        : `<p class="empty">${apps.length ? LL('No tool is missing in two or more of your jobs.', 'Нет инструмента, которого не хватало бы хотя бы в двух вакансиях.') : LL('This fills in after your first applications.', 'Появится после первых откликов.')}</p>`}
+      ${done.length ? `<p class="hint" style="margin-top:10px">${LL('Done', 'Сделано')}: ${done.map(([n, d]) => `${esc(n)} (${esc(String(d).slice(0, 10))})`).join(', ')}</p>` : ''}`;
+    box.querySelectorAll('[data-gdone]').forEach(b => b.onclick = async () => {
+      const n = b.dataset.gdone;
+      profile.skills = profile.skills || {}; profile.evidence = profile.evidence || {};
+      if (!profile.skills[n] || profile.skills[n] === 'none') profile.skills[n] = 'basic';
+      if (profile.evidence[n] !== 'work') profile.evidence[n] = 'lab';
+      await S.saveProfile(profile);
+      const { learnedApplied: la = {} } = await S.get('learnedApplied');
+      la[n] = new Date().toISOString().slice(0, 10); await S.set({ learnedApplied: la });
+      renderSettings(); renderGaps();
+    });
+  }
+
   async function renderCV() {
     const cvs = await getCvs();
     const card = (t, title, hint) => {
