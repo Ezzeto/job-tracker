@@ -31,7 +31,8 @@ test('today\'s five: promising and near first; contacted and skipped ones are no
     { id: 'd', type: 'school', km: 4, status: 'todo', email: 'x@y.sch.uk' },
     { id: 'e', type: 'school', km: 4, status: 'todo', skip: true },
   ];
-  assert.deepEqual(O.queue(list, 3).map(e => e.id), ['d', 'b', 'a']);
+  // A college runs its own service desk: worth more than a school 5 km nearer
+  assert.deepEqual(O.queue(list, 3).map(e => e.id), ['b', 'd', 'a']);
 });
 
 test('a second email is due 7 days after the first, once', () => {
@@ -58,7 +59,7 @@ test('merge keeps the later change; only touched employers go to the sheet; doma
 test('fetchOsm: a busy server (502) moves on to the next mirror; all busy gives a clear message', async () => {
   const O = require('../lib/outreach.js');
   const hits = [];
-  const fetch = async url => { hits.push(url); return url.includes('private.coffee') ? new Response(JSON.stringify({ elements: [{ id: 1 }] }), { status: 200 }) : new Response('busy', { status: 502 }); };
+  const fetch = async url => { hits.push(url); return url.includes('overpass-api.de') ? new Response(JSON.stringify({ elements: [{ id: 1 }] }), { status: 200 }) : new Response('busy', { status: 502 }); };
   const d = await O.fetchOsm('[out:json];', { fetch });
   assert.equal(d.elements.length, 1);
   assert.equal(hits.length, 2);
@@ -70,7 +71,7 @@ test('fetchOsm: a busy server (502) moves on to the next mirror; all busy gives 
 test('fetchOsm: a 200 answer with a runtime error remark is busy, not "nothing found"; queries are split in two', async () => {
   const O = require('../lib/outreach.js');
   const hits = [];
-  const fetch = async url => { hits.push(url); return url.includes('overpass-api.de') ? new Response(JSON.stringify({ elements: [], remark: 'runtime error: Query timed out in "query" at line 1 after 26 seconds.' }), { status: 200 }) : new Response(JSON.stringify({ elements: [{ id: 7 }] }), { status: 200 }); };
+  const fetch = async url => { hits.push(url); return url.includes('openstreetmap.fr') ? new Response(JSON.stringify({ elements: [], remark: 'runtime error: Query timed out in "query" at line 1 after 26 seconds.' }), { status: 200 }) : new Response(JSON.stringify({ elements: [{ id: 7 }] }), { status: 200 }); };
   const d = await O.fetchOsm('[out:json];', { fetch });
   assert.equal(d.elements.length, 1);
   assert.equal(hits.length, 2);
@@ -80,3 +81,52 @@ test('fetchOsm: a 200 answer with a runtime error remark is busy, not "nothing f
   assert.match(qs[0].q, /around:15000,51.87,0.16/);
   assert.match(qs[1].q, /hospital/);
 });
+
+test('worth writing to: a big trust secondary nearby beats a small primary and a far shop; reasons come with it', () => {
+  const big = O.profit({ type: 'school', level: 'secondary', size: 1400, trust: 'Some Trust', km: 3, website: 'https://x.sch.uk' });
+  const small = O.profit({ type: 'school', level: 'primary', size: 210, km: 3, website: 'https://y.sch.uk' });
+  const shop = O.profit({ type: 'retail', km: 45 });
+  assert.equal(big.level, 'high');
+  assert.equal(small.level, 'low');
+  assert.ok(big.score > O.profit({ type: 'college', km: 12 }).score - 20 && shop.score < 20);
+  assert.ok(big.why.some(([s, t]) => s === '+' && /траст/.test(t)));
+  assert.ok(small.why.some(([s, t]) => s === '−' && /аутсорс/.test(t)));
+  assert.deepEqual(O.queue([{ id: 'p', ...{ type: 'school', level: 'primary', km: 1 }, status: 'todo' }, { id: 's', type: 'school', level: 'secondary', size: 1300, km: 6, status: 'todo' }], 1).map(e => e.id), ['s']);
+});
+
+test('OpenStreetMap: trust, size, level and address are kept; office=company only when it sounds like IT', () => {
+  const list = O.fromOsm([
+    el(1, { amenity: 'school', name: 'Leventhorpe', capacity: '1580', 'isced:level': '2;3', 'school:group:type': 'multi_academy_trust', operator: 'Leventhorpe Trust', 'addr:postcode': 'CM21 9BY' }, 51.81, 0.14),
+    el(2, { office: 'company', name: 'Lewis Silkin' }, 51.8, 0.1),
+    el(3, { office: 'company', name: 'Flux IT' }, 51.8, 0.1),
+    el(4, { office: 'government', name: 'East Herts Council' }, 51.79, 0.07),
+  ], home);
+  assert.deepEqual(list.map(e => e.name), ['Leventhorpe', 'Flux IT', 'East Herts Council']);
+  assert.equal(list[0].size, 1580); assert.equal(list[0].level, 'secondary'); assert.equal(list[0].trust, 'Leventhorpe Trust'); assert.equal(list[0].postcode, 'CM21 9BY');
+  assert.equal(list[1].type, 'it'); assert.equal(list[2].type, 'council');
+  const back = O.unpack(O.pack(list), home);
+  assert.equal(back[0].size, 1580); assert.equal(back[0].status, 'todo'); assert.ok(back[0].km > 5);
+});
+
+test('a website\'s contacts: hidden and printed emails, named people with roles, the vacancies page', () => {
+  const html = `<html><body><nav><a href="/page/?title=Careers+Advice&pid=4">Careers advice</a><a href="/vacancies/">Vacancies</a><a href="contact-us">Contact us</a><a href="https://other.org/jobs">Jobs elsewhere</a></nav>
+    <p>Headteacher: Mrs Anna Smith</p><p>Mr J Dyke, Deputy Headteacher</p><p>Network Manager - Mr Tom Brown</p>
+    <a href="/cdn-cgi/l/email-protection" data-cfemail="${hex('it@school.sch.uk')}">[email protected]</a>
+    <a href="mailto:recruitment@school.sch.uk?subject=Jobs">Jobs</a> office [at] school.sch.uk safeguarding@school.sch.uk noreply@school.sch.uk t.brown@school.sch.uk
+    <script>var x = "fake@tracker.com";</script></body></html>`;
+  const c = O.extractContacts(html, 'https://www.school.sch.uk/index.html');
+  assert.deepEqual(c.emails.sort(), ['it@school.sch.uk', 'noreply@school.sch.uk', 'office@school.sch.uk', 'recruitment@school.sch.uk', 'safeguarding@school.sch.uk', 't.brown@school.sch.uk']);
+  assert.deepEqual(c.people.map(p => p.name + '/' + p.kind), ['Mrs Anna Smith/head', 'Mr Tom Brown/it']);
+  assert.equal(c.links.vacancies, 'https://www.school.sch.uk/vacancies/');
+  assert.equal(c.links.contact, 'https://www.school.sch.uk/contact-us');
+  const r = O.rankEmails(c.emails, 'https://www.school.sch.uk', c.people);
+  // The named network manager's own address first, then the IT team's
+  assert.deepEqual(r.map(x => x.email), ['t.brown@school.sch.uk', 'it@school.sch.uk', 'recruitment@school.sch.uk', 'office@school.sch.uk']);
+  assert.equal(r[0].person, 'Mr Tom Brown');
+  assert.equal(O.greeting(O.bestPerson(c.people, r[0]), r[0], 'school'), 'Dear Mr Brown,');
+  assert.equal(O.greeting(null, r[3], 'school'), 'Dear Headteacher,');
+  assert.equal(O.greeting(null, r[2], 'school'), 'Dear Recruitment Team,');
+  assert.equal(O.greeting({ name: 'Alasdair Mackenzie' }, null, 'school'), 'Dear Alasdair Mackenzie,');
+  assert.equal(O.greeting(null, null, 'it'), 'Dear Hiring Team,');
+});
+function hex(s) { const k = 0x2a; return k.toString(16).padStart(2, '0') + [...s].map(c => (c.charCodeAt(0) ^ k).toString(16).padStart(2, '0')).join(''); }

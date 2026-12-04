@@ -1096,7 +1096,10 @@ Right to work in the UK, no sponsorship needed. Lives in Bishop's Stortford.`;
       <p class="tiny muted">Правки сохраняются на этом устройстве. «Сохранить как шаблон» запоминает текст вместе с подстановками — роль и компанию потом поменяй вручную.</p>`;
   }
 
-  // ---------- Employers nearby (market B): map, OpenStreetMap list, today's five, second emails ----------
+  // ---------- Employers nearby (market B): map, ready list, today's five, find an email, the letter ----------
+  // The ready list (data/employers.json: every school, college, university, hospital, council and IT company within
+  // 50 km, from OpenStreetMap) opens at once. A live refresh is optional and runs in the background with a progress
+  // bar. Only employers you touched live in the encrypted store and sync with the sheet.
   const SEED = [
     ['University of Hertfordshire', 'university', 'Hatfield'], ['Anglia Ruskin University', 'university', 'Cambridge'], ['University of Cambridge', 'university', 'Cambridge'],
     ['Northumbria University London: careers', 'university', 'London'], ['Harlow College', 'college', 'Harlow'], ['Hertford Regional College', 'college', 'Ware'],
@@ -1111,35 +1114,76 @@ Right to work in the UK, no sponsorship needed. Lives in Bishop's Stortford.`;
   const OLD_TYPE = { 'Университет': 'university', 'Колледж': 'college', 'Школа': 'school', 'Совет': 'council', 'NHS': 'hospital', 'Аэропорт': 'other', 'Ритейл': 'retail', 'MSP': 'it', 'Другое': 'other' };
   const EST = { todo: ['Не писал', ''], sent: ['Написал', 'info'], replied: ['Ответили', 'ok'], no: ['Не подходит', 'bad'] };
   const ECOL = { todo: '#8a968f', sent: '#2e5e8c', replied: '#1d6b4f', no: '#c23b22', queue: '#a85f00' };
+  const PLV = { high: 'выгодно', mid: 'можно', low: 'слабо' };
+  const LVL = { primary: 'начальная', secondary: 'средняя', all: 'все возрасты' };
   function homeLL() { const p = profile(); const town = p.home || (p.areas || [])[0] || 'Bishop\'s Stortford'; return A.coordsOf(town) || A.coordsOf('Bishop\'s Stortford') || [51.872, 0.159]; }
+  const base = { list: null, at: '', home: null, live: false, busy: false, err: '' };
+  let empCache = null;
+  const empNorm = x => String(x || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').replace(/\b(the|school|college|ltd|limited|academy)\b/g, ' ').replace(/\s+/g, ' ').trim();
+  async function loadBase() {
+    if (base.busy || base.list) return;
+    base.busy = true;
+    const home = homeLL();
+    try {
+      let d = null;
+      // A live refresh around your own home, if you made one, is newer than the shipped list
+      try { if (window.caches) { const r = await (await caches.open('jt-employers')).match('live.json'); if (r) { const x = await r.json(); if (x.home && OR.km(x.home, home) < 8) { d = x; base.live = true; } } } } catch (e) { /* no cache */ }
+      if (!d) { const r = await fetch('data/employers.json'); if (!r.ok) throw new Error('HTTP ' + r.status); d = await r.json(); }
+      base.list = OR.unpack(d.rows, home); base.at = d.at; base.home = d.home; base.km = d.km;
+    } catch (e) {
+      base.err = 'Готовая база не загрузилась (нет сети?) — пока показываю стартовый список.';
+      base.list = SEED.map(([name, type, town], i) => ({ id: 'e' + i, name, type, town, status: 'todo', src: 'seed' }));
+    }
+    base.busy = false; empCache = null;
+    if (route() === 'employers') render();
+  }
   function employers() {
     if (!st.local.employers) st.local.employers = [];
-    const list = st.local.employers;
-    let changed = false;
-    if (!list.some(e => e.src === 'seed' || /^e\d+$/.test(e.id))) { SEED.forEach(([name, type, town], i) => list.push({ id: 'e' + i, name, type, town, status: 'todo', src: 'seed' })); changed = true; }
-    const home = homeLL();
-    list.forEach(e => {
-      if (OLD_TYPE[e.type]) { e.type = OLD_TYPE[e.type]; changed = true; }
-      if (e.lat == null) { const c = A.coordsOf(String(e.town || '').split(',')[0].trim()); if (c) { e.lat = c[0]; e.lon = c[1]; e.approx = true; changed = true; } }
-      if (e.lat != null && e.km == null) { e.km = Math.round(OR.km(home, [e.lat, e.lon]) * 10) / 10; changed = true; }
-      if (e.contact && !e.email && /@/.test(e.contact)) { e.email = e.contact; changed = true; }
-      if (e.contact && !e.website && /^https?:/.test(e.contact)) { e.website = e.contact; changed = true; }
+    if (!st.local.empPruned) {
+      // Once: untouched copies (old OpenStreetMap imports, the starting list) go — the ready list has them — so the encrypted store stays small
+      st.local.employers = st.local.employers.filter(e => e.src === 'user' || OR.touched([e]).length).map(e => (OLD_TYPE[e.type] ? { ...e, type: OLD_TYPE[e.type] } : e));
+      st.local.empPruned = 1; save();
+    }
+    if (!base.list) loadBase();
+    if (empCache && empCache.n === st.local.employers.length && empCache.base === base.list) return empCache.list;
+    const home = homeLL(), byId = new Map(), byName = new Map();
+    (base.list || []).forEach(e => { byId.set(e.id, e); const k = empNorm(e.name); if (k && !byName.has(k)) byName.set(k, e); });
+    st.local.employers.forEach(l => {
+      const b = byId.get(l.id) || (l.src !== 'osm' ? byName.get(empNorm(l.name)) : null);
+      if (b) { byId.delete(b.id); const m = Object.assign(b, l, l.approx || l.lat == null ? { lat: b.lat, lon: b.lon, approx: false } : {}); if (!m.website && b.website) m.website = b.website; byId.set(l.id, m); }
+      else byId.set(l.id, l);
     });
-    if (changed) save();
+    const list = [...byId.values()];
+    list.forEach(e => {
+      if (e.contact && !e.email && /@/.test(e.contact)) e.email = e.contact;
+      if (e.contact && !e.website && /^https?:/.test(e.contact)) e.website = e.contact;
+      if (e.lat == null) { const c = A.coordsOf(String(e.town || '').split(',')[0].trim()); if (c) { e.lat = c[0]; e.lon = c[1]; e.approx = true; } }
+      if (e.lat != null && e.km == null) e.km = Math.round(OR.km(home, [e.lat, e.lon]) * 10) / 10;
+    });
+    empCache = { n: st.local.employers.length, base: base.list, list };
     return list;
   }
   const empById = id => employers().find(e => e.id === id);
   let empSyncTimer = null;
+  /** A change to an employer: kept in the encrypted store and, after a pause, sent to the sheet. */
   function touchEmp(e, patch) {
-    Object.assign(e, patch, { upd: Date.now() }); save();
+    Object.assign(e, patch, { upd: Date.now() });
+    const local = st.local.employers, rec = { ...e }, i = local.findIndex(x => x.id === e.id);
+    delete rec.km;
+    if (i >= 0) local[i] = rec; else local.push(rec);
+    empCache && (empCache.n = local.length);
+    save();
     clearTimeout(empSyncTimer);
-    if (st.cfg && st.scriptVersion >= 21) empSyncTimer = setTimeout(() => api('POST', null, { employers: OR.touched(employers()) }).catch(() => {}), 1500);
+    if (st.cfg && st.scriptVersion >= 21) empSyncTimer = setTimeout(() => api('POST', null, { employers: OR.touched(st.local.employers) }).catch(() => {}), 1500);
   }
   async function pullEmployers() {
-    try { const d = await api('GET', { action: 'employers' }); if (Array.isArray(d.employers)) { st.local.employers = OR.merge(employers(), d.employers); save(); } } catch (e) { /* older script */ }
+    try { const d = await api('GET', { action: 'employers' }); if (Array.isArray(d.employers)) { st.local.employers = OR.merge(st.local.employers || [], d.employers); empCache = null; save(); } } catch (e) { /* older script */ }
   }
   const typeLabel = t => (OR.TYPES[t] || OR.TYPES.other)[0];
   const kmText = e => e.km == null || (e.approx && e.km < 2) ? '' : `${e.approx ? '≈' : ''}${String(e.km).replace('.', ',')} км`;
+  const dirHref = e => { const h = homeLL(); return `https://www.google.com/maps/dir/?api=1&origin=${h[0]},${h[1]}&destination=${e.lat},${e.lon}&travelmode=transit`; };
+  const empSearch = e => `https://www.google.com/search?q=${encodeURIComponent(`"${e.name.replace(/:.*$/, '')}" ${e.town || ''} IT technician OR "IT support" vacancies`)}`;
+  const contactSearch = e => e.website ? `https://www.google.com/search?q=${encodeURIComponent(`site:${OR.domainOf(e.website)} email OR contact OR vacancies`)}` : `https://www.google.com/search?q=${encodeURIComponent(`"${e.name}" ${e.town || ''} email contact`)}`;
   const HOOK = {
     school: 'I would love to help your IT team support staff and students, especially at busy times such as the start of term or the summer device refresh.',
     college: 'I would love to help your IT team support staff and students, especially at busy times such as enrolment and the start of term.',
@@ -1149,113 +1193,232 @@ Right to work in the UK, no sponsorship needed. Lives in Bishop's Stortford.`;
     hospital: 'I would be glad to support your service desk with first-line tickets and device setups.',
     council: 'I would be glad to support your service desk with first-line tickets and device setups.',
   };
-  function empMail(e, second) {
-    const p = profile();
+  /** Who the letter goes to: the chosen address, what the website said about it and the person to name. */
+  function empRecipient(e, to) {
+    const f = e.found || {}, email = to != null ? to : e.email || '';
+    const chosen = (f.emails || []).find(x => x.email === email) || (email ? OR.rankEmails([email], e.website, f.people)[0] || { email } : null);
+    const person = OR.bestPerson(f.people, chosen);
+    return { email, chosen, person, hello: OR.greeting(person, chosen, e.type) };
+  }
+  /** The letter: your speculative template with the greeting by name and a line for this kind of employer. */
+  function empMail(e, second, to) {
+    const p = profile(), rc = empRecipient(e, to);
     const tpl = TP.merge(st.local.templates).speculative;
-    let body = TP.fill(tpl.body, { name: '', company: e.name.replace(/:.*$/, '') }, p);
-    const hook = HOOK[e.type];
-    if (hook) { const parts = body.split('\n\n'); parts.splice(Math.min(2, parts.length), 0, hook); body = parts.join('\n\n'); }
-    if (st.local.cvLink) body = body.replace(/My CV is attached\.?/, `My CV: ${st.local.cvLink}`).replace(/(\nKind regards)/, st.local.cvLink && !/My CV:/.test(body) ? `\nMy CV: ${st.local.cvLink}\n$1` : '$1');
-    if (second) body = `Hi,\n\nI wrote to you last week about helping with 1st line IT support part-time. I just wanted to follow up in case anything has come up — I can start immediately and I'm happy to come in for a chat.\n\n${st.local.cvLink ? 'My CV: ' + st.local.cvLink + '\n\n' : ''}Kind regards,\n${p.signName || '[My name]'}${p.signPhone ? '\n' + p.signPhone : ''}`;
-    const subject = second ? 'Following up: 1st line IT support' : TP.fill(tpl.subject, {}, p);
-    return { to: e.email || '', subject, body };
-  }
-  const empSearch = e => e.type === 'it' && /MSP|рядом/.test(e.name) ? `https://www.google.com/maps/search/${encodeURIComponent('IT support company near ' + (profile().home || 'Bishop\'s Stortford'))}` : `https://www.google.com/search?q=${encodeURIComponent(`"${e.name.replace(/:.*$/, '')}" ${e.town || ''} IT vacancies OR jobs`)}`;
-  // Overpass straight from the phone; if every public server is busy, your sheet's script asks it from Google's servers
-  async function osmOnce(q) {
-    try { return await OR.fetchOsm(q); }
-    catch (e) {
-      if (!st.cfg) throw e;
-      const r = await api('POST', null, { osmQuery: q });
-      if (r && r.osm && Array.isArray(r.osm.elements)) return r.osm;
-      throw e;
+    const company = e.name.replace(/:.*$/, '');
+    let body;
+    if (second) body = `${rc.hello}\n\nI wrote to you last week about helping with 1st line IT support part-time. I just wanted to follow up in case anything has come up — I can start immediately and I'm happy to come in for a chat.\n\n${st.local.cvLink ? 'My CV: ' + st.local.cvLink + '\n\n' : ''}Kind regards,\n${p.signName || '[My name]'}${p.signPhone ? '\n' + p.signPhone : ''}`;
+    else {
+      body = TP.fill(tpl.body, { name: '', company }, p);
+      const lines = body.split('\n');
+      if (/^(hi|hello|dear)\b/i.test(lines[0] || '')) lines[0] = rc.hello; else lines.unshift(rc.hello, '');
+      body = lines.join('\n');
+      const hook = HOOK[e.type];
+      if (hook) { const parts = body.split('\n\n'); parts.splice(Math.min(2, parts.length), 0, hook); body = parts.join('\n\n'); }
+      if (st.local.cvLink) body = /My CV is attached\.?/.test(body) ? body.replace(/My CV is attached\.?/, `My CV: ${st.local.cvLink}`) : body.replace(/(\n(Kind|Best) regards)/, `\nMy CV: ${st.local.cvLink}\n$1`);
     }
+    const subject = second ? 'Following up: 1st line IT support' : TP.fill(tpl.subject, { company }, p);
+    return { to: rc.email, subject, body, hello: rc.hello, person: rc.person, chosen: rc.chosen };
   }
-  async function importOsm() {
-    const o = st.local.outreach, home = homeLL();
-    st.osmBusy = true; st.osmMsg = ''; render();
+
+  // ---- Find an email: the sheet's script reads the employer's website (Code.gs 27) ----
+  st.empFinding = st.empFinding || {};
+  async function findEmail(e, quiet) {
+    if (!e) return false;
+    if (!e.website || !st.cfg || !(st.scriptVersion >= 27)) {
+      window.open(contactSearch(e), '_blank', 'noopener');
+      if (!quiet) toast(!e.website ? 'У организации нет сайта в базе: открыл поиск в Google.' : !st.cfg ? 'Поиск в один клик работает через твою Google Таблицу (Настройки). Пока открыл Google.' : 'Поиск в один клик появится, когда обновишь скрипт таблицы до версии 27. Пока открыл Google.');
+      return false;
+    }
+    st.empFinding[e.id] = 1; paintFinding();
+    try {
+      const r = await api('POST', null, { findContact: e.website });
+      if (!r || !r.ok) throw new Error((r && r.error) || 'нет ответа');
+      const ranked = OR.rankEmails(r.emails, e.website, r.people);
+      const found = { at: todayIso(), emails: ranked.slice(0, 6).map(x => ({ email: x.email, kind: x.kind, person: x.person, role: x.role })), people: (r.people || []).slice(0, 6), vacancies: r.vacancies || '', contactPage: r.contactPage || '', pages: r.pages || 0 };
+      const patch = { found };
+      if (!e.email && ranked[0]) patch.email = ranked[0].email;
+      touchEmp(e, patch);
+      const rc = empRecipient(e);
+      if (!quiet) toast(ranked[0] ? `${e.name}: ${e.email}${rc.person ? ' · ' + rc.person.name : ''}` : `${e.name}: на сайте нет email${found.contactPage ? ' — есть страница контактов' : ''}`);
+      return !!ranked[0];
+    } catch (err) {
+      if (!quiet) toast(`${e.name}: сайт не прочитался (${err.message}).`, 'Искать в Google', () => window.open(contactSearch(e), '_blank', 'noopener'));
+      return false;
+    } finally { delete st.empFinding[e.id]; if (route() === 'employers') render(); }
+  }
+  function paintFinding() { $$('[data-emp-find]').forEach(b => { if (st.empFinding[b.dataset.empFind]) { b.disabled = true; b.innerHTML = '<span class="spinner"></span> Читаю сайт…'; } }); }
+  async function findAll(list) {
+    const todo = list.filter(e => !e.email && e.website && !(e.found && e.found.at));
+    if (!todo.length) return toast('У всех из списка email уже есть или сайт уже прочитан');
+    if (!st.cfg || !(st.scriptVersion >= 27)) return findEmail(todo[0]);
+    let got = 0;
+    for (let i = 0; i < todo.length; i++) { st.empBatch = `${i + 1} из ${todo.length}`; if (await findEmail(todo[i], true)) got++; }
+    st.empBatch = ''; render();
+    toast(`Нашёл email у ${got} из ${todo.length}`);
+  }
+
+  // ---- Live refresh from OpenStreetMap: in the background, with progress and a stop button ----
+  async function refreshBase() {
+    if (st.osm) { st.osm.ctl.abort(); return; }
+    const o = st.local.outreach, home = homeLL(), ctl = new AbortController();
+    st.osm = { ctl, msg: 'Подключаюсь к OpenStreetMap…', pct: 3 }; paintOsm();
     try {
       const parts = OR.overpassQueries(home[0], home[1], o.radius), elements = [], failed = [];
       for (let i = 0; i < parts.length; i++) {
-        st.osmMsg = `Ищу: ${parts[i].label} (${i + 1}/${parts.length})…`; render();
-        try { elements.push(...(await osmOnce(parts[i].q)).elements); } catch (e) { failed.push(parts[i].label); }
+        try {
+          const d = await OR.fetchOsm(parts[i].q, { signal: ctl.signal, timeoutMs: 20000, onStep: (k, n) => { st.osm.msg = `${parts[i].label}: сервер ${k} из ${n}…`; st.osm.pct = 5 + Math.round(((i + (k - 1) / n) / parts.length) * 85); paintOsm(); } });
+          elements.push(...d.elements);
+        } catch (err) {
+          if (ctl.signal.aborted) throw err;
+          if (st.cfg) {
+            st.osm.msg = `${parts[i].label}: пробую через твою таблицу…`; paintOsm();
+            try { const r = await api('POST', null, { osmQuery: parts[i].q }); if (r && r.osm && Array.isArray(r.osm.elements)) { elements.push(...r.osm.elements); continue; } } catch (x) { /* below */ }
+          }
+          failed.push(parts[i].label);
+        }
       }
-      if (!elements.length && failed.length) throw new Error('OpenStreetMap сейчас перегружен (все серверы заняты). Попробуй через 10–15 минут или уменьши радиус.');
-      const found = OR.fromOsm(elements, home, { primary: o.primary });
-      const list = employers();
-      const norm = x => String(x || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').replace(/\b(the|school|college|ltd)\b/g, ' ').replace(/\s+/g, ' ').trim();
-      let added = 0;
-      found.forEach(f => {
-        const twin = list.find(e => e.id === f.id || (e.src !== 'osm' && norm(e.name) && (norm(e.name) === norm(f.name) || (norm(e.name).length > 8 && norm(f.name).includes(norm(e.name))))));
-        if (twin) { if (twin.approx || twin.lat == null) Object.assign(twin, { lat: f.lat, lon: f.lon, km: f.km, approx: false }); if (!twin.website && f.website) twin.website = f.website; if (!twin.email && f.email) twin.email = f.email; if (!twin.phone && f.phone) twin.phone = f.phone; return; }
-        list.push(f); added++;
-      });
+      if (!elements.length) throw new Error('OpenStreetMap сейчас перегружен. Карта и список работают из готовой базы — обнови позже.');
+      const found = OR.fromOsm(elements, home, { primary: true });
+      const ids = new Set(found.map(e => e.id));
+      const merged = found.concat((base.list || []).filter(e => !ids.has(e.id) && e.src === 'osm'));
+      const pack = { v: 1, at: todayIso(), home, km: o.radius, rows: OR.pack(merged) };
+      try { if (window.caches) await (await caches.open('jt-employers')).put('live.json', new Response(JSON.stringify(pack), { headers: { 'Content-Type': 'application/json' } })); } catch (e) { /* kept for this session only */ }
+      base.list = OR.unpack(pack.rows, home); base.at = pack.at; base.home = home; base.live = true; empCache = null;
       o.osmAt = todayIso(); save();
-      toast(`Найдено ${found.length}, новых ${added}` + (failed.length ? ` · не загрузилось: ${failed.join(', ')} — попробуй ещё раз позже` : ''));
+      toast(`Обновлено: ${found.length} организаций` + (failed.length ? ` · не загрузилось: ${failed.join(', ')}` : ''));
     } catch (e) { toast(String(e.message || e)); }
-    st.osmBusy = false; st.osmMsg = ''; render();
+    st.osm = null; render();
+  }
+  function paintOsm() {
+    const el = $('#osmProg'), b = $('#osmLoad');
+    if (b) b.textContent = st.osm ? 'Остановить' : 'Обновить из OpenStreetMap';
+    if (el) el.innerHTML = st.osm ? `<div class="prog"><i style="width:${st.osm.pct}%"></i></div><p class="tiny muted">${esc(st.osm.msg)}</p>` : '';
+  }
+
+  function empCard(e, mode, rank) {
+    const id = esc(e.id), p = OR.profit(e), f = e.found || {};
+    const rc = e.email ? empRecipient(e) : null;
+    const facts = [typeLabel(e.type) + (e.level && e.type === 'school' ? ', ' + LVL[e.level] : ''), e.town, kmText(e), e.size ? e.size + ' учеников' : '', e.trust ? 'траст' : '', e.indep ? 'частная' : '', mode === 'second' && e.contactedAt ? 'написал ' + ago(e.contactedAt) : ''].filter(Boolean).join(' · ');
+    const contact = e.email ? `<p class="emp-contact"><span class="tag ok">✉ ${esc(e.email)}</span>${rc.chosen && rc.chosen.kind ? ` <span class="tiny muted">${esc(OR.KIND_LABEL[rc.chosen.kind] || '')}</span>` : ''}${rc.person ? ` <span class="tiny">· ${esc(rc.person.name)}${rc.person.role ? ', ' + esc(rc.person.role) : ''}</span>` : ''}</p>`
+      : st.empFinding[e.id] ? '<p class="emp-contact tiny muted">Читаю сайт…</p>'
+      : f.at ? `<p class="emp-contact tiny">На сайте email не нашёлся${f.contactPage ? ` — <a href="${esc(f.contactPage)}" target="_blank" rel="noopener">страница контактов</a>` : ''}. <a href="${esc(contactSearch(e))}" target="_blank" rel="noopener">Поиск в Google</a></p>`
+      : `<p class="emp-contact tiny muted">${e.website ? 'Email ещё не искали' : 'Сайта в базе нет'}</p>`;
+    const main = mode === 'second' ? `<button class="btn go sm" data-emp-letter="${id}" data-second="1">Второе письмо</button>`
+      : e.email ? `<button class="btn go sm" data-emp-letter="${id}">Письмо</button>`
+      : `<button class="btn go sm" data-emp-find="${id}" ${st.empFinding[e.id] ? 'disabled' : ''}>${st.empFinding[e.id] ? '<span class="spinner"></span> Читаю сайт…' : 'Найти email'}</button>`;
+    return `<article class="emp-card">
+      <div class="emp-top"><span class="pscore ${p.level}" title="Насколько выгодно писать: ${PLV[p.level]}"><b>${p.score}</b><small>${PLV[p.level]}</small></span>
+        <div class="grow"><button class="emp-name" data-emp-open="${id}">${rank ? `<span class="muted">${rank}.</span> ` : ''}${esc(e.name)}</button><div class="s">${esc(facts)}</div></div>
+        ${e.lat != null ? `<button class="icon-btn" data-emp-fly="${id}" aria-label="Показать на карте" title="Показать на карте"><svg viewBox="0 0 24 24"><path d="M12 21s-7-6.2-7-11.5A7 7 0 0 1 19 9.5C19 14.8 12 21 12 21z"/><circle cx="12" cy="9.5" r="2.5"/></svg></button>` : ''}</div>
+      <ul class="why">${p.why.slice(0, 3).map(([s, t]) => `<li class="${s === '+' ? 'p' : 'm'}">${esc(t)}</li>`).join('')}</ul>
+      ${contact}
+      <div class="row">${main}${e.email && mode !== 'second' && e.website && !f.at ? `<button class="btn line sm" data-emp-find="${id}">Найти имя</button>` : ''}${e.lat != null && !e.approx ? `<a class="btn line sm" href="${esc(dirHref(e))}" target="_blank" rel="noopener">Маршрут</a>` : ''}${f.vacancies ? `<a class="btn line sm" href="${esc(f.vacancies)}" target="_blank" rel="noopener">Вакансии</a>` : e.website ? `<a class="btn line sm" href="${esc(e.website)}" target="_blank" rel="noopener">Сайт</a>` : ''}${mode === 'second' ? `<button class="btn quiet sm" data-emp-set="${id}:replied">Ответили</button><button class="btn quiet sm" data-emp-set="${id}:closed">Не ответили</button>` : `<button class="btn quiet sm" data-emp-set="${id}:no" title="Убрать из очереди">Не подходит</button>`}</div>
+    </article>`;
+  }
+  function empPool() {
+    const list = employers(), o = st.local.outreach;
+    return list.filter(e => e.status !== 'todo' || e.src === 'user' || ((e.km == null || e.km <= o.radius) && (o.primary || e.level !== 'primary')));
   }
   function viewEmployers() {
-    const list = employers(), f = st.empFilter, w = weekData(), t = targets(), o = st.local.outreach;
-    const q5 = OR.queue(list, 5), due = OR.followUpsDue(list);
-    const qset = new Set(q5.map(e => e.id));
-    const term = (st.empQ || '').toLowerCase();
-    const shown = list.filter(e => (f === 'all' || e.status === f) && (!st.empType || e.type === st.empType) && (!term || (e.name + ' ' + (e.town || '')).toLowerCase().includes(term)))
-      .sort((a, b) => OR.priority(b) - OR.priority(a));
-    const types = [...new Set(list.map(e => e.type))];
-    const card = (e, second) => { const m = empMail(e, second); return `<div class="item"><div class="top"><span class="dot" style="background:${ECOL[qset.has(e.id) && !second ? 'queue' : e.status]};margin-top:7px"></span><div class="grow"><div class="t">${esc(e.name)}</div><div class="s">${esc(typeLabel(e.type))}${e.town ? ', ' + esc(e.town) : ''}${kmText(e) ? ' · ' + kmText(e) : ''}${second ? ` · написал ${esc(ago(e.contactedAt))}` : ''}</div></div></div>
-      <p class="small ${e.email ? '' : 'muted'}">${e.email ? esc(e.email) : e.website ? 'Email не найден — найди на сайте страницу Vacancies / Contact' : 'Контактов нет — начни с поиска вакансий'}</p>
-      <div class="row"><a class="btn go sm" href="${esc(mailHref(m.to, m.subject, m.body))}" target="_blank" rel="noopener" data-emp-mail="${esc(e.id)}"${second ? ' data-second="1"' : ''}>${second ? 'Второе письмо' : 'Письмо'}</a>${e.website ? `<a class="btn line sm" href="${esc(e.website)}" target="_blank" rel="noopener">Сайт</a>` : ''}<a class="btn line sm" href="${esc(empSearch(e))}" target="_blank" rel="noopener">Вакансии</a>${second ? `<button class="btn quiet sm" data-emp-set="${esc(e.id)}:replied">Ответили</button><button class="btn quiet sm" data-emp-set="${esc(e.id)}:closed">Не ответили</button>` : `<button class="btn quiet sm" data-emp-open="${esc(e.id)}">Ещё</button>`}</div></div>`; };
-    return `
-      <div><h1>Работодатели рядом</h1><p class="lead">Школы, колледжи, больницы, советы и IT-компании в радиусе ${o.radius} км. Холодных писем на этой неделе: ${w.C} из ${t.C}.</p></div>
-      <div id="empMap" style="height:340px;border-radius:var(--r-lg);overflow:hidden;border:1px solid var(--line-2);background:var(--paper-2)" aria-label="Карта работодателей"></div>
-      <div class="legend"><span><i style="background:${ECOL.queue}"></i>написать сегодня</span><span><i style="background:${ECOL.todo}"></i>не писал</span><span><i style="background:${ECOL.sent}"></i>написал</span><span><i style="background:${ECOL.replied}"></i>ответили</span><span><i style="background:${ECOL.no}"></i>не подходит</span></div>
-      <div class="paper tight"><div class="row"><select class="input" id="osmRadius" style="width:auto;min-height:40px;padding:6px 34px 6px 12px">${[15, 30, 50].map(r => `<option value="${r}" ${o.radius === r ? 'selected' : ''}>${r} км</option>`).join('')}</select><label class="check small"><input type="checkbox" id="osmPrimary" ${o.primary ? 'checked' : ''}>начальные школы</label></div><button class="btn go block" id="osmLoad" ${st.osmBusy ? 'disabled' : ''}>${st.osmBusy ? 'Загружаю…' : o.osmAt ? 'Обновить из OpenStreetMap' : 'Найти всех работодателей рядом'}</button>${st.osmBusy && st.osmMsg ? `<p class="small muted" style="margin:6px 0 0">${esc(st.osmMsg)}</p>` : ''}
-        <p class="tiny muted">${o.osmAt ? `Загружено ${esc(ago(o.osmAt))}, всего в списке ${list.length}.` : 'Сейчас в списке только 27 работодателей из стартового набора. OpenStreetMap добавит все школы, колледжи, больницы и IT-компании вокруг — бесплатно, без ключей.'}</p></div>
-      ${due.length ? `<div class="sec-h"><h2>Второе письмо <span class="n">${due.length}</span></h2><span class="small muted">7 дней без ответа</span></div><div class="group">${due.slice(0, 5).map(e => card(e, true)).join('')}</div>` : ''}
-      <div class="sec-h"><h2>5 писем на сегодня</h2></div>
-      <div class="group">${q5.map(e => card(e)).join('') || '<div class="empty">Всем из списка уже написал. Обнови список из OpenStreetMap или добавь работодателя вручную.</div>'}</div>
-      ${!st.local.cvLink ? '<p class="small muted">Из ссылки на письмо нельзя приложить файл. Добавь ссылку на CV в Google Drive в <a href="#setup">Настройках</a> — она встанет в письмо сама.</p>' : ''}
-      <div class="sec-h"><h2>Все <span class="n">${shown.length}</span></h2></div>
-      <input class="input" id="empQ" type="search" placeholder="Название или город" value="${esc(st.empQ || '')}" aria-label="Поиск работодателя">
-      <div class="seg" role="group" aria-label="Статус">${[['all', 'Все'], ['todo', 'Не писал'], ['sent', 'Написал'], ['replied', 'Ответили'], ['no', 'Не подходит']].map(([k, l]) => `<button data-emp-filter="${k}" aria-pressed="${f === k}">${l}</button>`).join('')}</div>
-      <div class="seg" role="group" aria-label="Тип"><button data-emp-type="" aria-pressed="${!st.empType}">Все типы</button>${types.map(k => `<button data-emp-type="${k}" aria-pressed="${st.empType === k}">${esc(typeLabel(k))}</button>`).join('')}</div>
-      <div class="group" id="empList">${shown.slice(0, st.empMore || 40).map(e => `<button class="app-row" data-emp-open="${esc(e.id)}"><i class="dot" style="background:${ECOL[qset.has(e.id) ? 'queue' : e.status]}"></i><span class="t">${esc(e.name)}</span><span class="r"><b>${EST[e.status][0]}</b>${kmText(e)}</span><span class="m">${esc(typeLabel(e.type))}${e.town ? ', ' + esc(e.town) : ''}${e.email ? ' · есть email' : ''}${e.watchUrl ? ' · слежу за вакансиями' : ''}</span></button>`).join('') || '<div class="empty">Никого не нашлось.</div>'}</div>
-      ${shown.length > (st.empMore || 40) ? `<button class="btn line block" id="empMore">Показать ещё</button>` : ''}
-      <details class="paper fold"><summary><h2>Добавить работодателя</h2></summary>
+    const list = employers(), pool = empPool(), w = weekData(), t = targets(), o = st.local.outreach;
+    const tab = st.empTab || 'today';
+    const q5 = OR.queue(pool, 5), due = OR.followUpsDue(list);
+    const sent = list.filter(e => e.status === 'sent' || e.status === 'replied').length, replied = list.filter(e => e.status === 'replied').length;
+    const far = base.home && OR.km(base.home, homeLL()) > 15 && !base.live;
+    const head = `<div class="emp-head"><div><h1>Работодатели рядом</h1><p class="lead">Школы, колледжи, университеты, больницы и IT-компании в ${o.radius} км от дома: кому писать, насколько это выгодно и готовое письмо.</p></div></div>
+      <div class="kpis emp-kpis"><div class="kpi"><b>${w.C}<small> / ${t.C}</small></b><span>на неделе</span><div class="bar"><i style="width:${Math.min(100, Math.round(w.C / Math.max(1, t.C) * 100))}%"></i></div></div><div class="kpi"><b>${sent}</b><span>написал</span></div><div class="kpi"><b>${replied}</b><span>ответили</span></div><div class="kpi"><b>${due.length}</b><span>2-е письмо</span></div></div>`;
+    const tools = `<div class="emp-tools"><label class="small">Радиус <select class="input sm" id="osmRadius">${[5, 10, 15, 30, 50].map(r => `<option value="${r}" ${o.radius === r ? 'selected' : ''}>${r} км</option>`).join('')}</select></label><label class="check small"><input type="checkbox" id="osmPrimary" ${o.primary ? 'checked' : ''}>начальные школы</label>
+        <span class="tiny muted emp-base">${base.busy ? 'Загружаю базу…' : base.list ? `${pool.length} в радиусе · база OpenStreetMap от ${esc((base.at || '').split('-').reverse().join('.'))}` : ''}</span><button class="btn quiet sm" id="osmLoad">${st.osm ? 'Остановить' : 'Обновить из OpenStreetMap'}</button></div>
+      <div id="osmProg">${st.osm ? `<div class="prog"><i style="width:${st.osm.pct}%"></i></div><p class="tiny muted">${esc(st.osm.msg)}</p>` : ''}</div>
+      ${base.err ? `<p class="note small">${esc(base.err)}</p>` : ''}${far ? '<p class="note small">Готовая база собрана вокруг Bishop\'s Stortford, а твой дом в Настройках дальше. Нажми «Обновить из OpenStreetMap», чтобы собрать организации вокруг себя.</p>' : ''}`;
+    const legend = `<div class="legend"><span><i style="background:${ECOL.queue}"></i>написать сегодня</span><span><i style="background:${ECOL.todo}"></i>не писал</span><span><i style="background:${ECOL.sent}"></i>написал</span><span><i style="background:${ECOL.replied}"></i>ответили</span><span><i style="background:${ECOL.no}"></i>не подходит</span><span class="tiny">крупнее — выгоднее</span></div>`;
+    const tabs = `<div class="seg emp-tabs" role="tablist">${[['today', 'Сегодня', q5.length], ['second', 'Второе письмо', due.length], ['all', 'Все', pool.length], ['add', 'Добавить', '']].map(([k, l, n]) => `<button role="tab" data-emp-tab="${k}" aria-pressed="${tab === k}">${l}${n !== '' ? ` <span class="n">${n}</span>` : ''}</button>`).join('')}</div>`;
+    let body = '';
+    if (tab === 'today') {
+      const need = q5.filter(e => !e.email && e.website && !(e.found && e.found.at)).length;
+      body = `<div class="emp-intro"><p class="small">Пять самых выгодных, кому ещё не писал. Нажми <b>Найти email</b> — трекер прочитает их сайт и найдёт адрес и имя, потом <b>Письмо</b> — оно уже с обращением по имени.</p>${need > 1 ? `<button class="btn line sm" id="empFindAll" ${st.empBatch ? 'disabled' : ''}>${st.empBatch ? `<span class="spinner"></span> ${esc(st.empBatch)}` : `Найти email для всех (${need})`}</button>` : ''}</div>
+        <div class="emp-list">${q5.map((e, i) => empCard(e, 'today', i + 1)).join('') || `<div class="empty">${base.busy ? '<span class="spinner"></span>' : 'В этом радиусе всем уже написал. Увеличь радиус или добавь работодателя.'}</div>`}</div>
+        ${!st.local.cvLink ? '<p class="tiny muted">Из ссылки на письмо нельзя приложить файл. Добавь ссылку на CV в Google Drive в <a href="#setup">Настройках</a> — она встанет в письмо сама.</p>' : ''}
+        ${st.cfg && st.scriptVersion && st.scriptVersion < 27 ? '<p class="note small">Чтобы «Найти email» работал в один клик, обнови скрипт таблицы: скопируй новый Code.gs в Apps Script и сделай Deploy → Manage deployments → New version. Пока кнопка открывает поиск Google.</p>' : ''}`;
+    } else if (tab === 'second') {
+      body = due.length ? `<p class="small muted">Написал 7+ дней назад, ответа нет. Второе письмо короткое; после него — «Не ответили», и организация уходит из очереди.</p><div class="emp-list">${due.map(e => empCard(e, 'second')).join('')}</div>` : '<div class="empty"><b>Пока никого</b>Через 7 дней после первого письма здесь появятся те, кто не ответил.</div>';
+    } else if (tab === 'all') {
+      const f = st.empFilter || 'all', term = (st.empQ || '').toLowerCase(), sort = st.empSort || 'profit';
+      const types = [...new Set(pool.map(e => e.type))].sort((a, b) => (OR.TYPES[b] || [0, 0])[1] - (OR.TYPES[a] || [0, 0])[1]);
+      const shown = pool.filter(e => (f === 'all' || e.status === f) && (!st.empType || e.type === st.empType) && (!st.empMail || e.email) && (!term || (e.name + ' ' + (e.town || '') + ' ' + (e.trust || '')).toLowerCase().includes(term)))
+        .map(e => [e, OR.profit(e)]).sort((a, b) => sort === 'km' ? (a[0].km || 99) - (b[0].km || 99) : b[1].score - a[1].score);
+      const qset = new Set(q5.map(e => e.id));
+      body = `<div class="emp-filters"><input class="input" id="empQ" type="search" placeholder="Название, город или траст" value="${esc(st.empQ || '')}" aria-label="Поиск работодателя">
+        <div class="row"><select class="input sm" id="empSort" aria-label="Сортировка"><option value="profit" ${sort === 'profit' ? 'selected' : ''}>Сначала выгодные</option><option value="km" ${sort === 'km' ? 'selected' : ''}>Сначала близкие</option></select><label class="check small"><input type="checkbox" id="empMailOnly" ${st.empMail ? 'checked' : ''}>только с email</label></div>
+        <div class="seg" role="group" aria-label="Статус">${[['all', 'Все'], ['todo', 'Не писал'], ['sent', 'Написал'], ['replied', 'Ответили'], ['no', 'Не подходит']].map(([k, l]) => `<button data-emp-filter="${k}" aria-pressed="${f === k}">${l}</button>`).join('')}</div>
+        <div class="seg" role="group" aria-label="Тип"><button data-emp-type="" aria-pressed="${!st.empType}">Все типы</button>${types.map(k => `<button data-emp-type="${k}" aria-pressed="${st.empType === k}">${esc(typeLabel(k))}</button>`).join('')}</div></div>
+        <p class="tiny muted">Найдено ${shown.length}</p>
+        <div class="group" id="empList">${shown.slice(0, st.empMore || 40).map(([e, p]) => `<button class="app-row emp-row" data-emp-open="${esc(e.id)}"><span class="pscore sm ${p.level}"><b>${p.score}</b></span><span class="t">${esc(e.name)}</span><span class="r"><b><i class="dot" style="background:${ECOL[qset.has(e.id) ? 'queue' : e.status]}"></i> ${EST[e.status][0]}</b>${kmText(e)}</span><span class="m">${esc(typeLabel(e.type))}${e.town ? ', ' + esc(e.town) : ''}${e.size ? ' · ' + e.size + ' уч.' : ''}${e.trust ? ' · траст' : ''}${e.email ? ' · ✉' : ''}${e.watchUrl ? ' · слежу за вакансиями' : ''}</span></button>`).join('') || '<div class="empty">Никого не нашлось.</div>'}</div>
+        ${shown.length > (st.empMore || 40) ? '<button class="btn line block" id="empMore">Показать ещё</button>' : ''}`;
+    } else {
+      body = `<div class="paper"><h2>Добавить работодателя</h2><p class="small muted">Например, IT-компанию, которую нашёл сам. Трекер найдёт email на её сайте.</p>
         <label class="f">Название<input class="input" id="empName" placeholder="Например, местная IT-компания"></label>
         <div class="split"><label class="f">Тип<select class="input" id="empType">${Object.entries(OR.TYPES).map(([k, v]) => `<option value="${k}">${v[0]}</option>`).join('')}</select></label><label class="f">Город<input class="input" id="empTown" placeholder="Harlow"></label></div>
+        <label class="f">Сайт<input class="input" id="empSite" type="url" placeholder="https://…"></label>
         <label class="f">Email (если знаешь)<input class="input" id="empEmail" type="email"></label>
-        <button class="btn go" id="empAdd">Добавить</button></details>`;
+        <button class="btn go" id="empAdd">Добавить</button></div>`;
+    }
+    return `<div class="emp">${head}<div class="emp-grid"><div class="emp-mapcol"><div id="empMap" class="emp-map" aria-label="Карта работодателей"></div>${legend}${tools}</div><div class="emp-side">${tabs}${body}</div></div></div>`;
   }
-  function openEmployer(id) {
+  function openEmployer(id, to, toLetter) {
     const e = empById(id); if (!e) return;
-    const m = empMail(e), sh = $('#sheet');
-    sh.innerHTML = `<div><p class="ticket">${esc(typeLabel(e.type))}${kmText(e) ? ' · ' + kmText(e) : ''}${e.src === 'osm' ? ' · OpenStreetMap' : ''}</p><h2 style="font-size:20px">${esc(e.name)}</h2><p class="muted">${esc([e.town, e.phone].filter(Boolean).join(' · '))}</p></div>
-      <div class="status-grid">${Object.entries(EST).map(([k, v]) => `<button data-eset="${k}" aria-pressed="${e.status === k}"><i class="dot" style="background:${ECOL[k]}"></i>${v[0]}</button>`).join('')}</div>
-      <label class="f">Email отдела IT или HR<input class="input" id="eEmail" type="email" value="${esc(e.email || '')}" placeholder="it@… или recruitment@…"></label>
-      <label class="f">Страница вакансий — трекер будет проверять её раз в 12 часов<input class="input" id="eWatch" value="${esc(e.watchUrl || '')}" placeholder="https://…/vacancies"></label>
-      <label class="f">Заметка<textarea class="input" id="eNote" style="min-height:70px">${esc(e.note || '')}</textarea></label>
-      <div class="row"><button class="btn go grow" id="eSave">Сохранить</button><a class="btn line grow" href="${esc(mailHref(m.to, m.subject, m.body))}" target="_blank" rel="noopener" data-emp-mail="${esc(e.id)}">Письмо</a></div>
-      <div class="row">${e.website ? `<a class="btn line sm" href="${esc(e.website)}" target="_blank" rel="noopener">Сайт</a>` : ''}<a class="btn line sm" href="${esc(empSearch(e))}" target="_blank" rel="noopener">Вакансии в Google</a>${e.lat != null ? `<a class="btn line sm" href="https://www.google.com/maps/dir/?api=1&destination=${e.lat},${e.lon}&travelmode=transit" target="_blank" rel="noopener">Как добраться</a>` : ''}${st.local.ai.key ? '<button class="btn quiet sm" id="eAi">Письмо от AI</button>' : ''}</div>
-      <div id="eAiOut"></div>
-      ${e.src === 'user' ? '<button class="btn danger block" id="eDel">Удалить</button>' : ''}`;
+    const p = OR.profit(e), f = e.found || {}, sh = $('#sheet');
+    const second = e.status === 'sent' && OR.followUpsDue([e]).length > 0;
+    const m = empMail(e, second, to);
+    const left = TP.leftovers ? TP.leftovers(m.body) : [];
+    const emails = (f.emails || []).slice();
+    if (e.email && !emails.some(x => x.email === e.email)) emails.unshift({ email: e.email, kind: '' });
+    sh.innerHTML = `<div class="emp-sheet-head"><span class="pscore ${p.level}"><b>${p.score}</b><small>${PLV[p.level]}</small></span><div class="grow"><p class="ticket">${esc(typeLabel(e.type))}${e.level && e.type === 'school' ? ', ' + LVL[e.level] : ''}${kmText(e) ? ' · ' + kmText(e) : ''}</p><h2 style="font-size:20px">${esc(e.name)}</h2><p class="small muted">${esc([e.street, e.town, e.postcode].filter(Boolean).join(', '))}${e.phone ? ' · ' + esc(e.phone) : ''}</p></div></div>
+      <ul class="why">${p.why.map(([s, t]) => `<li class="${s === '+' ? 'p' : 'm'}">${esc(t)}</li>`).join('')}${e.trust ? `<li class="i">Траст: ${esc(e.trust)}</li>` : e.operator ? `<li class="i">${esc(e.operator)}</li>` : ''}</ul>
+      <section class="stack"><h3>Кому писать</h3>
+        ${emails.length ? `<div class="pick">${emails.map(x => `<label class="check small"><input type="radio" name="eTo" value="${esc(x.email)}" ${x.email === m.to ? 'checked' : ''}><span><b>${esc(x.email)}</b>${x.kind ? ` <span class="muted">${esc(OR.KIND_LABEL[x.kind] || '')}</span>` : ''}${x.person ? ` · ${esc(x.person)}` : ''}</span></label>`).join('')}</div>` : ''}
+        ${(f.people || []).length ? `<p class="small">На сайте: ${f.people.map(x => `<b>${esc(x.name)}</b> — ${esc(x.role)}`).join('; ')}</p>` : ''}
+        <div class="row">${e.website ? `<button class="btn ${e.email ? 'line' : 'go'} sm" data-emp-find="${esc(e.id)}" ${st.empFinding[e.id] ? 'disabled' : ''}>${st.empFinding[e.id] ? '<span class="spinner"></span> Читаю сайт…' : f.at ? 'Искать на сайте снова' : 'Найти email и имя на сайте'}</button>` : ''}<a class="btn line sm" href="${esc(contactSearch(e))}" target="_blank" rel="noopener">Поиск в Google</a>${f.contactPage ? `<a class="btn quiet sm" href="${esc(f.contactPage)}" target="_blank" rel="noopener">Контакты на сайте</a>` : ''}</div>
+        <label class="f">Email<input class="input" id="eEmail" type="email" value="${esc(m.to || '')}" placeholder="it@… или recruitment@…"></label></section>
+      <section class="stack" id="eLetter"><h3>${second ? 'Второе письмо' : 'Письмо'}</h3>
+        <label class="f">Тема<input class="input" id="eSubj" value="${esc(m.subject)}"></label>
+        <textarea class="input" id="eBody" style="min-height:260px">${esc(m.body)}</textarea>
+        ${left.length ? `<p class="note small">Замени в письме: ${esc(left.join(', '))}${left.some(x => /My name|My phone/.test(x)) ? ' — имя и телефон для подписи задаются в <a href="#setup">Настройках</a>' : ''}.</p>` : ''}
+        <div class="row"><a class="btn go grow" id="eSend" target="_blank" rel="noopener">Открыть в почте</a><button class="btn line" id="eCopy">Копировать</button>${st.local.ai.key ? '<button class="btn quiet" id="eAi">Переписать (AI)</button>' : ''}</div>
+        <p class="tiny muted">После отправки трекер отметит «Написал» и через 7 дней напомнит о втором письме.</p></section>
+      <section class="stack"><h3>Статус</h3><div class="status-grid">${Object.entries(EST).map(([k, v]) => `<button data-eset="${k}" aria-pressed="${e.status === k}"><i class="dot" style="background:${ECOL[k]}"></i>${v[0]}</button>`).join('')}</div></section>
+      <section class="stack"><h3>Ещё</h3>
+        <div class="row">${e.lat != null && !e.approx ? `<a class="btn line sm" href="${esc(dirHref(e))}" target="_blank" rel="noopener">Как добраться</a>` : ''}${e.website ? `<a class="btn line sm" href="${esc(e.website)}" target="_blank" rel="noopener">Сайт</a>` : ''}${f.vacancies ? `<a class="btn line sm" href="${esc(f.vacancies)}" target="_blank" rel="noopener">Вакансии на сайте</a>` : ''}<a class="btn line sm" href="${esc(empSearch(e))}" target="_blank" rel="noopener">Вакансии в Google</a></div>
+        <label class="f">Страница вакансий — трекер будет проверять её раз в 12 часов<input class="input" id="eWatch" value="${esc(e.watchUrl || '')}" placeholder="${esc(f.vacancies || 'https://…/vacancies')}"></label>
+        ${f.vacancies && !e.watchUrl ? `<button class="btn quiet sm" id="eWatchFound">Следить за ${esc(f.vacancies.replace(/^https?:\/\/(www\.)?/, '').slice(0, 40))}</button>` : ''}
+        <label class="f">Заметка<textarea class="input" id="eNote" style="min-height:70px">${esc(e.note || '')}</textarea></label>
+        <div class="row"><button class="btn go grow" id="eSave">Сохранить</button>${e.src === 'user' ? '<button class="btn danger" id="eDel">Удалить</button>' : ''}</div></section>`;
     sh.hidden = false; $('#scrim').hidden = false; $('#toast').hidden = true;
+    sh.scrollTop = 0;
+    if (toLetter && e.email) setTimeout(() => { const l = $('#eLetter', sh); if (l) sh.scrollTop = l.offsetTop - 12; }, 30);
+    const upd = () => { $('#eSend', sh).href = mailHref($('#eEmail', sh).value.trim(), $('#eSubj', sh).value, $('#eBody', sh).value); };
+    upd(); ['#eEmail', '#eSubj', '#eBody'].forEach(s => { $(s, sh).oninput = upd; });
+    $$('input[name="eTo"]', sh).forEach(r => r.onchange = () => { const body = $('#eBody', sh).value, next = empMail(e, second, r.value); $('#eEmail', sh).value = r.value; $('#eBody', sh).value = body.replace(/^[^\n]*\n/, next.hello + '\n'); upd(); });
+    $('#eSend', sh).addEventListener('click', () => { const v = $('#eEmail', sh).value.trim(); if (v && v !== e.email) touchEmp(e, { email: v }); mailSent(e.id, second); });
+    $('#eCopy', sh).onclick = () => copy($('#eBody', sh).value, $('#eCopy', sh));
+    $$('[data-emp-find]', sh).forEach(b => b.onclick = async () => { await findEmail(e); if (!$('#sheet').hidden) openEmployer(e.id); });
     $$('[data-eset]', sh).forEach(b => b.onclick = () => { setEmpStatus(e, b.dataset.eset); closeSheet(); });
-    $('#eSave', sh).onclick = () => { touchEmp(e, { email: $('#eEmail').value.trim(), watchUrl: $('#eWatch').value.trim(), note: $('#eNote').value.trim() }); closeSheet(); render(); toast('Сохранено'); };
-    $$('[data-emp-mail]', sh).forEach(a => a.addEventListener('click', () => mailSent(a.dataset.empMail, false)));
-    const del = $('#eDel', sh); if (del) del.onclick = () => { st.local.employers = employers().filter(x => x.id !== e.id); save(); closeSheet(); render(); };
+    const wf = $('#eWatchFound', sh); if (wf) wf.onclick = () => { $('#eWatch', sh).value = f.vacancies; wf.remove(); };
+    $('#eSave', sh).onclick = () => { touchEmp(e, { email: $('#eEmail', sh).value.trim(), watchUrl: $('#eWatch', sh).value.trim(), note: $('#eNote', sh).value.trim() }); closeSheet(); render(); toast('Сохранено'); };
+    const del = $('#eDel', sh); if (del) del.onclick = () => { st.local.employers = st.local.employers.filter(x => x.id !== e.id); empCache = null; save(); closeSheet(); render(); };
     const ai = $('#eAi', sh);
     if (ai) ai.onclick = async () => {
-      const out = $('#eAiOut'); out.innerHTML = '<p class="small muted">Пишу…</p>';
+      ai.disabled = true; ai.innerHTML = '<span class="spinner"></span>';
       try {
-        const text = await LLM.draft(aiCfg(), { task: `Write a short speculative email (under 130 words) to ${e.name} (${typeLabel(e.type)} in ${e.town || 'the area'}, near Bishop's Stortford) asking about part-time or weekend 1st line IT support work alongside a Computing degree, available 3–4 days a week including weekends. Make the second sentence specific to this kind of employer. End with a polite ask for a short chat. No sign-off.`, facts: factsText(), words: 120 });
-        const p = profile(); const full = text.trim() + `\n\n${st.local.cvLink ? 'My CV: ' + st.local.cvLink + '\n\n' : ''}Kind regards,\n${p.signName || '[My name]'}${p.signPhone ? '\n' + p.signPhone : ''}`;
+        const rc = empRecipient(e, $('#eEmail', sh).value.trim());
+        const text = await LLM.draft(aiCfg(), { task: `Write a short speculative email (under 130 words) to ${e.name} (${typeLabel(e.type)} in ${e.town || 'the area'}) asking about part-time or weekend 1st line IT support work alongside a Computing degree. Start with exactly "${rc.hello}". Make the second sentence specific to this kind of employer${e.size ? ` (about ${e.size} pupils)` : ''}${e.trust ? `, part of ${e.trust}` : ''}. End with a polite ask for a short chat. No sign-off, no placeholders in square brackets.`, facts: factsText(), words: 120 });
+        const pr = profile();
+        const full = text.trim() + `\n\n${st.local.cvLink ? 'My CV: ' + st.local.cvLink + '\n\n' : ''}Kind regards,\n${pr.signName || '[My name]'}${pr.signPhone ? '\n' + pr.signPhone : ''}`;
+        $('#eBody', sh).value = full; upd();
         const warn = LLM.unknownTools(full, factsText(), profile());
-        out.innerHTML = `<textarea class="out" id="eAiText">${esc(full)}</textarea>${warn.length ? `<p class="small" style="color:var(--red)">Проверь: ${esc(warn.join(', '))} нет в твоих фактах.</p>` : ''}<a class="btn go block" id="eAiSend" target="_blank" rel="noopener">Открыть в почте</a>`;
-        const send = $('#eAiSend'); const upd = () => { send.href = mailHref($('#eEmail').value.trim(), m.subject, $('#eAiText').value); };
-        upd(); $('#eAiText').oninput = upd; send.addEventListener('click', () => mailSent(e.id, false));
-      } catch (err) { out.innerHTML = `<p class="small" style="color:var(--red)">${esc(err.message)}</p>`; }
+        if (warn.length) toast('Проверь: ' + warn.join(', ') + ' нет в твоих фактах');
+      } catch (err) { toast(err.message); }
+      ai.disabled = false; ai.textContent = 'Переписать (AI)';
     };
   }
   function setEmpStatus(e, status) {
@@ -1270,31 +1433,52 @@ Right to work in the UK, no sponsorship needed. Lives in Bishop's Stortford.`;
     const e = empById(id); if (!e) return;
     setTimeout(() => {
       if (second) touchEmp(e, { followedAt: todayIso() }); else if (e.status === 'todo') touchEmp(e, { status: 'sent', contactedAt: todayIso() });
-      render(); toast(second ? 'Второе письмо отмечено' : 'Отмечено: написал. Напомню через 7 дней, если не ответят', 'Отменить', () => { if (second) touchEmp(e, { followedAt: '' }); else touchEmp(e, { status: 'todo', contactedAt: '' }); render(); });
+      closeSheet(); render();
+      toast(second ? 'Второе письмо отмечено' : 'Отмечено: написал. Напомню через 7 дней, если не ответят', 'Отменить', () => { if (second) touchEmp(e, { followedAt: '' }); else touchEmp(e, { status: 'todo', contactedAt: '' }); render(); });
     }, 500);
   }
-  let empMap = null;
+  // The map lives across renders: one Leaflet map moved into each new page, only its markers redrawn
+  let empMap = null, mapHost = null, empLayer = null, empMarks = {};
   async function drawMap() {
-    const el = $('#empMap'); if (!el) return;
+    const slot = $('#empMap'); if (!slot) return;
+    if (!mapHost) { mapHost = document.createElement('div'); mapHost.className = 'emp-map'; mapHost.onclick = ev => { const a = ev.target.closest('[data-emp-open]'); if (a) { ev.preventDefault(); openEmployer(a.dataset.empOpen); } }; }
+    mapHost.id = 'empMap';
+    slot.replaceWith(mapHost);
     try {
       if (!window.L) {
         if (!document.querySelector('link[data-leaflet]')) { const l = document.createElement('link'); l.rel = 'stylesheet'; l.href = 'lib/vendor/leaflet/leaflet.css'; l.dataset.leaflet = '1'; document.head.appendChild(l); }
         await loadScript('lib/vendor/leaflet/leaflet.js');
       }
-    } catch (e) { el.innerHTML = '<p class="small muted" style="padding:16px">Карта не загрузилась — нет интернета. Список ниже работает.</p>'; return; }
-    if (!$('#empMap')) return;
-    if (empMap) { empMap.remove(); empMap = null; }
-    const L = window.L, home = homeLL(), list = employers(), q5 = new Set(OR.queue(list, 5).map(e => e.id));
-    empMap = L.map(el, { zoomControl: true, attributionControl: true }).setView(home, st.local.outreach.radius > 30 ? 9 : 10);
-    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 18, attribution: '© OpenStreetMap' }).addTo(empMap);
-    L.circle(home, { radius: st.local.outreach.radius * 1000, color: '#1d6b4f', weight: 1.5, fillOpacity: 0.04 }).addTo(empMap);
-    L.circleMarker(home, { radius: 8, color: '#14201b', fillColor: '#14201b', fillOpacity: 1 }).addTo(empMap).bindTooltip('Дом');
-    list.filter(e => e.lat != null && (st.empFilter === 'all' || e.status === st.empFilter) && (!st.empType || e.type === st.empType)).forEach(e => {
-      const col = ECOL[q5.has(e.id) ? 'queue' : e.status];
-      L.circleMarker([e.lat, e.lon], { radius: q5.has(e.id) ? 8 : (OR.TYPES[e.type] || [0, 1])[1] >= 2.4 ? 6 : 4.5, color: '#fff', weight: 1.2, fillColor: col, fillOpacity: 0.95 })
-        .addTo(empMap).bindPopup(`<b>${esc(e.name)}</b><br>${esc(typeLabel(e.type))}${kmText(e) ? ' · ' + kmText(e) : ''}<br>${EST[e.status][0]}<br><a href="#" data-emp-open="${esc(e.id)}">Открыть</a>`);
+    } catch (e) { mapHost.innerHTML = '<p class="small muted" style="padding:16px">Карта не загрузилась — нет интернета. Список работает.</p>'; return; }
+    if (!document.body.contains(mapHost)) return;
+    const L = window.L, home = homeLL(), o = st.local.outreach;
+    const zoom = o.radius <= 5 ? 13 : o.radius <= 10 ? 12 : o.radius <= 15 ? 11 : o.radius <= 30 ? 10 : 9;
+    if (!empMap) {
+      empMap = L.map(mapHost, { zoomControl: true, attributionControl: true, preferCanvas: true }).setView(home, zoom);
+      L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 18, attribution: '© OpenStreetMap' }).addTo(empMap);
+      empLayer = L.layerGroup().addTo(empMap);
+      empMap._jtRadius = o.radius;
+    } else {
+      setTimeout(() => empMap.invalidateSize(), 0);
+      if (empMap._jtRadius !== o.radius) { empMap.setView(home, zoom); empMap._jtRadius = o.radius; }
+    }
+    empLayer.clearLayers(); empMarks = {};
+    L.circle(home, { radius: o.radius * 1000, color: '#1d6b4f', weight: 1.5, fillOpacity: 0.03, interactive: false }).addTo(empLayer);
+    L.circleMarker(home, { radius: 8, color: '#fff', weight: 2, fillColor: '#14201b', fillOpacity: 1 }).addTo(empLayer).bindTooltip('Дом');
+    const pool = empPool(), q5 = new Set(OR.queue(pool, 5).map(e => e.id)), f = st.empTab === 'all' ? st.empFilter || 'all' : 'all';
+    pool.filter(e => e.lat != null && (f === 'all' || e.status === f) && (st.empTab !== 'all' || !st.empType || e.type === st.empType)).forEach(e => {
+      const p = OR.profit(e), q = q5.has(e.id);
+      const mk = L.circleMarker([e.lat, e.lon], { radius: q ? 9 : p.level === 'high' ? 6.5 : p.level === 'mid' ? 5 : 3.5, color: q ? '#fff' : 'rgba(255,255,255,.9)', weight: q ? 2.5 : 1, fillColor: ECOL[q ? 'queue' : e.status], fillOpacity: e.status === 'todo' && !q ? 0.75 : 0.95 })
+        .addTo(empLayer).bindPopup(`<b>${esc(e.name)}</b><br>${esc(typeLabel(e.type))}${kmText(e) ? ' · ' + kmText(e) : ''}<br>Выгода: <b>${p.score}</b> (${PLV[p.level]}) · ${EST[e.status][0]}${e.email ? '<br>✉ ' + esc(e.email) : ''}<br><a href="#" data-emp-open="${esc(e.id)}">Открыть и написать</a>`);
+      empMarks[e.id] = mk;
     });
-    el.onclick = ev => { const a = ev.target.closest('[data-emp-open]'); if (a) { ev.preventDefault(); openEmployer(a.dataset.empOpen); } };
+  }
+  function flyTo(id) {
+    const e = empById(id), mk = empMarks[id];
+    if (!e || !empMap) return;
+    if (matchMedia('(max-width: 919px)').matches) mapHost.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    empMap.flyTo([e.lat, e.lon], Math.max(empMap.getZoom(), 14), { duration: 0.6 });
+    if (mk) setTimeout(() => mk.openPopup(), 650);
   }
 
   // ---------- More (phone) and Settings ----------
@@ -1448,6 +1632,7 @@ Right to work in the UK, no sponsorship needed. Lives in Bishop's Stortford.`;
     document.body.classList.toggle('locked', !!st.lock);
     if (st.lock) { v.innerHTML = viewLock(); bindLock(v); return; }
     v.innerHTML = ROUTES[r]();
+    v.classList.toggle('wide', r === 'employers');
     const tab = ['stats', 'templates', 'employers', 'setup', 'cv', 'learn', 'review', 'brief', 'offer'].includes(r) && matchMedia('(max-width: 919px)').matches ? 'more' : r;
     $$('.nav a[data-tab]').forEach(a => a.setAttribute('aria-current', a.dataset.tab === tab || a.dataset.tab === r ? 'page' : 'false'));
     updateBadges();
@@ -1597,18 +1782,30 @@ Right to work in the UK, no sponsorship needed. Lives in Bishop's Stortford.`;
     $$('[data-treset]', v).forEach(b => b.onclick = () => { delete st.local.templates[b.dataset.treset]; save(); render(); });
     // Employers
     if ($('#empMap', v)) drawMap();
+    $$('[data-emp-tab]', v).forEach(b => b.onclick = () => { st.empTab = b.dataset.empTab; render(); });
     $$('[data-emp-filter]', v).forEach(b => b.onclick = () => { st.empFilter = b.dataset.empFilter; st.empMore = 40; render(); });
     $$('[data-emp-type]', v).forEach(b => b.onclick = () => { st.empType = b.dataset.empType; st.empMore = 40; render(); });
     $$('[data-emp-open]', v).forEach(b => b.onclick = e => { e.preventDefault(); openEmployer(b.dataset.empOpen); });
+    $$('[data-emp-letter]', v).forEach(b => b.onclick = () => openEmployer(b.dataset.empLetter, null, true));
+    $$('[data-emp-find]', v).forEach(b => b.onclick = () => findEmail(empById(b.dataset.empFind)));
+    $$('[data-emp-fly]', v).forEach(b => b.onclick = () => flyTo(b.dataset.empFly));
     $$('[data-emp-set]', v).forEach(b => b.onclick = () => { const [id, stt] = b.dataset.empSet.split(':'); const e = empById(id); if (e) setEmpStatus(e, stt); });
-    $$('[data-emp-mail]', v).forEach(a => a.addEventListener('click', () => mailSent(a.dataset.empMail, !!a.dataset.second)));
-    const eq = $('#empQ', v); if (eq) eq.onchange = () => { st.empQ = eq.value; render(); };
+    const efa = $('#empFindAll', v); if (efa) efa.onclick = () => findAll(OR.queue(empPool(), 5));
+    // Enter and leaving the box both fire change: render once per new value
+    const eq = $('#empQ', v); if (eq) eq.onchange = () => { if (eq.value === (st.empQ || '')) return; st.empQ = eq.value; st.empMore = 40; render(); };
+    const es = $('#empSort', v); if (es) es.onchange = () => { st.empSort = es.value; render(); };
+    const emo = $('#empMailOnly', v); if (emo) emo.onchange = () => { st.empMail = emo.checked; render(); };
     const em = $('#empMore', v); if (em) em.onclick = () => { st.empMore = (st.empMore || 40) + 60; render(); };
-    const orad = $('#osmRadius', v); if (orad) orad.onchange = () => { st.local.outreach.radius = +orad.value; save(); };
-    const opr = $('#osmPrimary', v); if (opr) opr.onchange = () => { st.local.outreach.primary = opr.checked; save(); };
-    const ol = $('#osmLoad', v); if (ol) ol.onclick = importOsm;
+    const orad = $('#osmRadius', v); if (orad) orad.onchange = () => { st.local.outreach.radius = +orad.value; save(); render(); };
+    const opr = $('#osmPrimary', v); if (opr) opr.onchange = () => { st.local.outreach.primary = opr.checked; save(); render(); };
+    const ol = $('#osmLoad', v); if (ol) ol.onclick = refreshBase;
     const ea = $('#empAdd', v);
-    if (ea) ea.onclick = () => { const name = $('#empName').value.trim(); if (!name) return toast('Впиши название'); const e = { id: 'u' + Date.now().toString(36), name, type: $('#empType').value, town: $('#empTown').value.trim(), email: $('#empEmail').value.trim(), status: 'todo', src: 'user' }; employers().unshift(e); touchEmp(e, {}); render(); toast('Добавлено'); };
+    if (ea) ea.onclick = () => {
+      const name = $('#empName').value.trim(); if (!name) return toast('Впиши название');
+      let site = $('#empSite').value.trim(); if (site && !/^https?:\/\//.test(site)) site = 'https://' + site;
+      const e = { id: 'u' + Date.now().toString(36), name, type: $('#empType').value, town: $('#empTown').value.trim(), website: site, email: $('#empEmail').value.trim(), status: 'todo', src: 'user' };
+      touchEmp(e, {}); empCache = null; st.empTab = 'all'; st.empQ = name; render(); toast('Добавлено');
+    };
     // Settings
     const cs = $('#cfgSave', v);
     if (cs) cs.onclick = async () => {
@@ -1695,5 +1892,5 @@ Right to work in the UK, no sponsorship needed. Lives in Bishop's Stortford.`;
     navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadController && !reloaded) { reloaded = true; location.reload(); } });
     navigator.serviceWorker.register('sw.js').then(reg => reg.update()).catch(() => {});
   }
-  window.JT_App = { st, openVoice, employers, importOsm, analyzeJob, readJob, setStatus, render, lockNow, toApp, todayLists, weekData, parseFollow, parseContacts };
+  window.JT_App = { st, openVoice, employers, refreshBase, findEmail, analyzeJob, readJob, setStatus, render, lockNow, toApp, todayLists, weekData, parseFollow, parseContacts };
 })();
