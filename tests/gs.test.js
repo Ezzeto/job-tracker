@@ -84,3 +84,14 @@ test('telegram: stats and chart data are counted from the sheet rows', () => {
   const sal = G.tgChartData_(rows, 'salary', now);
   assert.deepEqual(sal.rows.map(r => r[0]), ['£20k', '£30k']);
 });
+
+test('the website-contacts code in Code.gs is the same as in lib/outreach.js (run scripts/sync-gs.js)', () => {
+  const lib = fs.readFileSync(path.join(__dirname, '..', 'lib', 'outreach.js'), 'utf8').replace(/\r\n/g, '\n');
+  const part = s => (s.match(/\/\/ <web-contacts>[^\n]*\n([\s\S]*?)[ \t]*\/\/ <\/web-contacts>/) || [])[1] || '';
+  const gs = code.replace(/\r\n/g, '\n');
+  assert.ok(part(lib).length > 1000);
+  assert.ok(part(gs).includes(part(lib)), 'Code.gs is out of date: node scripts/sync-gs.js');
+  const c = vm.runInContext('WEB_.extractContacts(\'<p>Headteacher: Mr Ian Gray</p><a href="mailto:hr@x.sch.uk">x</a>\', "https://x.sch.uk/")', ctx);
+  assert.equal(c.emails[0], 'hr@x.sch.uk');
+  assert.equal(c.people[0].name, 'Mr Ian Gray');
+});

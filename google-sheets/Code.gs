@@ -5,7 +5,7 @@
  * generates and keeps in Script Properties (Job Tracker menu → Show sync token).
  */
 
-const SCRIPT_VERSION = 26; // 26 = the phone's employer search through the script when OpenStreetMap is busy; 25 = ask the tracker in Telegram (questions, /stats, charts as pictures), newsletters no longer read as job emails; 24 = the 'apply from the PC' list shared by the phone and the extension's application session; 23 = AI conclusions of the week from the phone in the Sunday email; 22 = jobs from alert emails, forgotten applications added from confirmations, free calendar slots, Telegram; 21 = employers you contacted (synced with the phone), their replies and vacancy pages watched; 20 = calendar events from voice notes on the phone; 19 = home lab tasks finished on the phone (learned skills); 18 = Precise Fit, Interview chance, CV type and Minutes columns; 17 = phone app: follow-ups recorded from the phone, status hints from Gmail (action=inbox); 16 = job links: other addresses and a pause when a site answers 429, 6-hour cache; 15 = weekly summary email on Sundays; 14 = a compact copy in Drive (JobTracker/job-tracker-latest.json) for the weekly summary; 13 = phone app: reads job ads by link, keeps your profile, quick status changes, Job ad column; 12 = 12 = how you applied, ad age, applicants, why rejected; 11 = Verdict column, bad 'Next step' dates ignored; 10 = merges a leftover pre-2.0 sheet; 9 = Type and Placement rules columns
+const SCRIPT_VERSION = 27; // 27 = "Find email" for employers nearby (reads the employer's website), openstreetmap.fr first; 26 = the phone's employer search through the script when OpenStreetMap is busy; 25 = ask the tracker in Telegram (questions, /stats, charts as pictures), newsletters no longer read as job emails; 24 = the 'apply from the PC' list shared by the phone and the extension's application session; 23 = AI conclusions of the week from the phone in the Sunday email; 22 = jobs from alert emails, forgotten applications added from confirmations, free calendar slots, Telegram; 21 = employers you contacted (synced with the phone), their replies and vacancy pages watched; 20 = calendar events from voice notes on the phone; 19 = home lab tasks finished on the phone (learned skills); 18 = Precise Fit, Interview chance, CV type and Minutes columns; 17 = phone app: follow-ups recorded from the phone, status hints from Gmail (action=inbox); 16 = job links: other addresses and a pause when a site answers 429, 6-hour cache; 15 = weekly summary email on Sundays; 14 = a compact copy in Drive (JobTracker/job-tracker-latest.json) for the weekly summary; 13 = phone app: reads job ads by link, keeps your profile, quick status changes, Job ad column; 12 = 12 = how you applied, ad age, applicants, why rejected; 11 = Verdict column, bad 'Next step' dates ignored; 10 = merges a leftover pre-2.0 sheet; 9 = Type and Placement rules columns
 const SHEET = 'Applications';
 const SUMMARY = 'Summary';
 const COLS = [
@@ -753,6 +753,8 @@ function doPost(e) {
   if (!checkToken_(body.token)) return json_({ ok: false, error: 'Wrong token' });
   // The phone's employer search when every public Overpass server is busy: the same query from Google's servers
   if (body.osmQuery) return json_(osm_(String(body.osmQuery)));
+  // The phone's "Find email" for an employer nearby: reads the employer's website
+  if (body.findContact) return json_(findContact_(String(body.findContact)));
   const sh = ensureSheet_();
   const lock = LockService.getScriptLock(); lock.waitLock(20000);
   try {
@@ -1086,10 +1088,11 @@ function busy_(days) {
 // ---------- Employers nearby: Overpass from Google's servers (26) ----------
 function osm_(q) {
   if (q.length > 3000 || !/^\[out:json\]/.test(q)) return { ok: false, error: 'Bad query' };
-  const hosts = ['https://overpass-api.de/api/interpreter', 'https://overpass.kumi.systems/api/interpreter', 'https://overpass.private.coffee/api/interpreter'];
+  // openstreetmap.fr answers when the German servers are at capacity; it wants a user agent
+  const hosts = ['https://overpass.openstreetmap.fr/api/interpreter', 'https://overpass-api.de/api/interpreter', 'https://overpass.kumi.systems/api/interpreter', 'https://overpass.private.coffee/api/interpreter'];
   for (let i = 0; i < hosts.length; i++) {
     try {
-      const r = UrlFetchApp.fetch(hosts[i], { method: 'post', payload: { data: q }, muteHttpExceptions: true });
+      const r = UrlFetchApp.fetch(hosts[i], { method: 'post', payload: { data: q }, muteHttpExceptions: true, headers: { 'User-Agent': 'job-tracker-sheet/1.0' } });
       if (r.getResponseCode() !== 200) continue;
       const d = JSON.parse(r.getContentText());
       if (d && Array.isArray(d.elements) && !(d.remark && /runtime error|timed? ?out/i.test(d.remark))) return { ok: true, osm: { elements: d.elements } };
@@ -1097,6 +1100,132 @@ function osm_(q) {
   }
   return { ok: false, error: 'OpenStreetMap is busy' };
 }
+
+// ---------- Employers nearby: an email and a name from the employer's own website (27) ----------
+// The phone cannot read other sites (the browser blocks it); Google's servers can. The home page first, then
+// the contact, vacancies and staff pages it links to; common addresses only when nothing turned up. At most
+// 7 pages, so it answers in 5–20 seconds. Nothing is guessed: only addresses printed on the site come back.
+function findContact_(site) {
+  let url = String(site || '').trim();
+  if (!/^https?:\/\//i.test(url)) url = 'https://' + url;
+  const m = url.match(/^https?:\/\/[a-z0-9.-]+\.[a-z]{2,}(:\d+)?/i);
+  if (!m) return { ok: false, error: 'Bad address' };
+  const root = m[0];
+  const seen = {}, emails = [], people = [], links = {}, names = {};
+  let pages = 0;
+  const read = u => {
+    if (!u || seen[u] || pages >= 7) return;
+    seen[u] = 1;
+    try {
+      const r = UrlFetchApp.fetch(u, { muteHttpExceptions: true, followRedirects: true, validateHttpsCertificates: false, headers: { 'User-Agent': 'Mozilla/5.0 (compatible; JobTracker/1.0; +https://github.com)' } });
+      if (r.getResponseCode() >= 400) return;
+      const h = r.getHeaders(), ct = String(h['Content-Type'] || h['content-type'] || '');
+      if (ct && !/html|text/i.test(ct)) return;
+      pages++;
+      const c = WEB_.extractContacts(r.getContentText().slice(0, 800000), u);
+      c.emails.forEach(e => { if (!emails.some(x => x.email === e)) emails.push({ email: e, page: u }); });
+      c.people.forEach(p => { const k = p.name.toLowerCase(); if (!names[k]) { names[k] = 1; people.push(p); } });
+      Object.keys(c.links).forEach(k => { if (!links[k]) links[k] = c.links[k]; });
+    } catch (e) { /* the next page */ }
+  };
+  read(url);
+  if (url.replace(/\/$/, '') !== root) read(root + '/');
+  [links.contact, links.vacancies, links.staff].forEach(read);
+  if (!emails.length) ['/contact-us', '/contact', '/vacancies', '/about-us/contact-us'].forEach(p => read(root + p));
+  return { ok: true, emails: emails.slice(0, 30), people: people.slice(0, 12), vacancies: links.vacancies || '', contactPage: links.contact || '', pages };
+}
+
+// <web-contacts> — generated from lib/outreach.js by scripts/sync-gs.js: change it there
+const WEB_ = (function () {
+  'use strict';
+  /** The domain of an email address or a website, for matching replies. */
+  function domainOf(x) {
+    const s = String(x || '').trim().toLowerCase();
+    const m = s.match(/@([a-z0-9.-]+\.[a-z]{2,})$/) || s.match(/^(?:https?:\/\/)?(?:www\.)?([a-z0-9.-]+\.[a-z]{2,})/);
+    if (!m) return '';
+    const d = m[1].replace(/^www\./, '');
+    return /^(gmail|googlemail|outlook|hotmail|yahoo|icloud|live|aol)\./.test(d) ? '' : d;
+  }
+
+  // ---------- Contacts from a website (the sheet's script fetches the pages; the same code runs there) ----------
+  const KIND = [
+    ['it', /^(it|ict|itsupport|it[._-]?support|it[._-]?services|helpdesk|help[._-]?desk|servicedesk|service[._-]?desk|techsupport|tech|technician|network|networkmanager|computing|digital|systems)\b/],
+    ['hr', /^(recruit\w*|hr|human[._-]?resources|jobs|vacanc\w*|people|personnel|employment|staffing|workforce)\b/],
+    ['business', /^(bursar|business\w*|finance|operations|sbm|estates)\b/],
+    ['head', /^(head\w*|principal|ceo)\b/],
+    ['general', /^(office|admin\w*|enquir\w*|info|contact\w*|reception|hello|general|school|mail|post)\b/],
+  ];
+  // An unknown a.smith@ is less safe for a cold email than office@: it may be a teacher or a careers adviser
+  const KIND_RANK = { it: 10, hr: 9, business: 6, head: 5, general: 3, person: 2 };
+  const KIND_LABEL = { it: 'IT-отдел', hr: 'HR / вакансии', business: 'бизнес-менеджер', head: 'директор', person: 'сотрудник', general: 'общий адрес' };
+  // Addresses for pupils' and parents' matters: never the right door for a job
+  const JUNK = /^(no-?reply|donotreply|do-not-reply|postmaster|abuse|webmaster|privacy|gdpr|dpo|data\.?protection|safeguard|dsl|complaint|exam|attendance|\d?(6th|six|sixth)?form|absence|abscence|admission|senco|send\b|sen\b|inclusion|governor|chairofgov|clerk|pta|friends|alumni|press|media|marketing|newsletter|unsubscribe|example|test\b|user\b|name\b|email\b|your\.?name|firstname|guidance|careers|pastoral|wellbeing|lettings|catering|transport|uniform|parent|student|pupil|library|trips|music|sport|lunch|cashless|payments|fees)/;
+  const BADDOM = /(example\.|sentry|wixpress|godaddy|domain\.com|email\.com|yourschool|schoolname|placeholder|\.png$|\.jpe?g$|\.gif$|\.webp$|\.svg$)/;
+  /** Cloudflare hides emails on many school sites: data-cfemail="hex", xor with the first byte. */
+  function cfDecode(hex) {
+    try { const k = parseInt(hex.slice(0, 2), 16); let s = ''; for (let i = 2; i < hex.length; i += 2) s += String.fromCharCode(parseInt(hex.slice(i, i + 2), 16) ^ k); return s; } catch (e) { return ''; }
+  }
+  const TITLE = '(?:Mr|Mrs|Ms|Miss|Mx|Dr|Dame|Sir|Prof)\\.?';
+  const NAME = `(${TITLE}\\s+(?:[A-Z]\\.?\\s*)?[A-Z][a-zA-Z'’-]+(?:[ -][A-Z][a-zA-Z'’-]+)?|[A-Z][a-z'’-]+\\s+[A-Z][a-zA-Z'’-]+)`;
+  const ROLE = '(Executive Head(?:teacher)?|Head ?teacher|Head of School|Principal(?: and CEO)?|CEO|Network Manager|IT Manager|ICT Manager|Head of IT|Head of ICT|IT Technician|ICT Technician|IT Support Manager|Digital Services Manager|Director of IT|School Business Manager|Business Manager|Bursar|HR Manager|Head of HR|HR Officer|Recruitment Officer|Recruitment Manager)';
+  const ROLE_KIND = r => /network|it |ict|head of (it|ict)|digital|director of it|technician/i.test(r + ' ') ? 'it' : /hr|recruit/i.test(r) ? 'hr' : /business|bursar/i.test(r) ? 'business' : 'head';
+  /**
+   * Emails, named people with roles and links worth a look, from one page's HTML.
+   * → { emails: [email], people: [{ name, role, kind }], links: { vacancies, contact, staff } }
+   */
+  function extractContacts(html, pageUrl) {
+    const h = String(html || '');
+    const emails = new Set();
+    (h.match(/data-cfemail="([0-9a-f]+)"/gi) || []).forEach(m => { const d = cfDecode(m.split('"')[1]); if (/@/.test(d)) emails.add(d); });
+    (h.match(/mailto:([^"'?>\s]+)/gi) || []).forEach(m => { try { emails.add(decodeURIComponent(m.slice(7))); } catch (e) { emails.add(m.slice(7)); } });
+    const text = h.replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>/gi, ' ').replace(/<[^>]+>/g, ' ').replace(/&nbsp;|&#160;/g, ' ').replace(/&amp;/g, '&').replace(/&#64;|&commat;/g, '@').replace(/\s+/g, ' ');
+    (text.replace(/\s*[[(]\s*at\s*[\])]\s*/gi, '@').replace(/\s*[[(]\s*dot\s*[\])]\s*/gi, '.').match(/[a-z0-9][a-z0-9._%+-]{0,40}@[a-z0-9.-]+\.[a-z]{2,}/gi) || []).forEach(x => emails.add(x));
+    const people = [], seenP = new Set();
+    // Words next to a name on a page that are not part of it
+    const STOP = /^(The|Our|Your|Dear|Meet|Welcome|Contact|Contacts|School|College|Academy|Trust|Head|Headteacher|Principal|Deputy|Assistant|Vice|Acting|Address|Telephone|Tel|Phone|Email|E-mail|Mail|Office|Beyond|About|Home|Read|More|Message|From|And|With|Executive|Business|Manager|Network|Senior|Leadership|Team|Staff|Governors?|Chair)$/;
+    const addP = (name, role) => {
+      const w = name.replace(/\s+/g, ' ').trim().split(' ');
+      while (w.length > 1 && STOP.test(w[w.length - 1])) w.pop();
+      const titled = new RegExp('^' + TITLE + '$').test(w[0]);
+      if (w.length < 2 || (titled ? w.length < 2 : w.some(x => STOP.test(x)))) return;
+      if (titled && w.length === 2 && /^[A-Z]\.?$/.test(w[1])) return;
+      const n = w.join(' '), k = n.toLowerCase();
+      if (seenP.has(k)) return; seenP.add(k);
+      people.push({ name: n, role: role.replace(/\s+/g, ' ').trim(), kind: ROLE_KIND(role) });
+    };
+    let m;
+    const r1 = new RegExp(ROLE + '\\s*[:\\-–—,]?\\s*' + NAME, 'g'), r2 = new RegExp(NAME + '\\s*[,\\-–—(]\\s*(?:the\\s+)?' + ROLE, 'g');
+    const notDeputy = i => !/^(Deputy|Assistant|Vice|Associate|Acting|Interim|Former|Co)$/i.test(text.slice(Math.max(0, i - 14), i).trim().split(' ').pop() || '');
+    // Step one character at a time: a rejected match must not swallow the next role on the page
+    while ((m = r1.exec(text)) && people.length < 12) { r1.lastIndex = m.index + 1; if (notDeputy(m.index)) addP(m[2], m[1]); }
+    while ((m = r2.exec(text)) && people.length < 12) if ((r2.lastIndex = m.index + 1) && !/\b(Deputy|Assistant|Vice|Associate|Acting)$/i.test(m[1].trim()) && !/^(Deputy|Assistant|Vice|Associate|Acting)\b/i.test(text.slice(m.index + m[0].length - m[2].length - 12, m.index + m[0].length - m[2].length).trim().split(' ').pop() || '')) addP(m[1], m[2]);
+    const links = {};
+    const base = String(pageUrl || '');
+    (h.match(/<a\b[^>]*href="[^"#]+"[^>]*>[\s\S]{0,200}?<\/a>/gi) || []).forEach(a => {
+      const href = (a.match(/href="([^"]+)"/i) || [])[1] || '', label = a.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').toLowerCase() + ' ' + href.toLowerCase();
+      if (/^(mailto|tel|javascript):/i.test(href) || /\.(pdf|docx?|jpe?g|png)$/i.test(href)) return;
+      const abs = absUrl(href, base); if (!abs || domainOf(abs) !== domainOf(base)) return;
+      // "Careers" on a school site is careers advice for pupils, not jobs
+      if (!links.vacancies && (/vacanc|\bjobs\b|work(ing)? (for|with|at) us|join (our|the) team|recruitment|employment opportunit|current opportunit/.test(label) || /careers/.test(label) && !/advice|guidance|education|programme|ceiag|information|pupil|student|gatsby|provider|pathway|universit|sixth|futures?\b/.test(label))) links.vacancies = abs;
+      else if (!links.contact && /contact/.test(label)) links.contact = abs;
+      else if (!links.staff && /staff|our team|who'?s who|leadership|governance|meet the|people/.test(label)) links.staff = abs;
+    });
+    return { emails: [...emails].map(x => x.trim().replace(/^[^a-z0-9]+|[^a-z0-9]+$/gi, '').toLowerCase()).filter(x => /^[^@\s]+@[^@\s]+\.[a-z]{2,}$/.test(x)), people, links };
+  }
+  // No URL class in Apps Script: the same code runs there
+  function absUrl(href, base) {
+    const hr = String(href || '').trim().replace(/&amp;/g, '&');
+    if (/^https?:\/\//i.test(hr)) return hr;
+    const m = String(base || '').match(/^(https?:)\/\/([^/?#]+)(\/[^?#]*)?/i);
+    if (!m) return '';
+    if (/^\/\//.test(hr)) return m[1] + hr;
+    if (/^\//.test(hr)) return m[1] + '//' + m[2] + hr;
+    if (/^[a-z]+:/i.test(hr)) return '';
+    return m[1] + '//' + m[2] + (m[3] || '/').replace(/[^/]*$/, '') + hr;
+  }
+  return { extractContacts, absUrl, domainOf };
+})();
+// </web-contacts>
 
 // ---------- Telegram (22) ----------
 // Job Tracker → Telegram: connect. Create a bot with @BotFather, send it /start, paste its token.
